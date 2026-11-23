@@ -79,7 +79,7 @@ export const DARK_THEMES: ThemePreset[] = [
     label: "Ume",
     hint: "Warm coral rose",
     mode: "dark",
-    swatch: ["#191213", "#22191a", "#f0788a"],
+    swatch: ["#191213", "#22191a", "#d66879"],
   },
   {
     id: "midnight",
@@ -137,6 +137,93 @@ export const DARK_THEMES: ThemePreset[] = [
     mode: "dark",
     swatch: ["#141414", "#1c1c1c", "#6fd6dc"],
   },
+  {
+    id: "velvet",
+    label: "Velvet",
+    hint: "Charcoal with peach-to-violet gradient",
+    mode: "dark",
+    swatch: ["#212121", "#262626", "#DBAEC2"],
+  },
+  {
+    id: "noir",
+    label: "Noir",
+    hint: "Ticket-stub black & hot pink",
+    mode: "dark",
+    swatch: ["#0e0c0d", "#161415", "#ff507b"],
+  },
+  {
+    id: "wisteria",
+    label: "Wisteria",
+    hint: "Midnight indigo & golden cream",
+    mode: "dark",
+    swatch: ["#121128", "#1a1936", "#ebd9b4"],
+  },
+  {
+    id: "abyss",
+    label: "Abyss Coral",
+    hint: "Deep teal & coral",
+    mode: "dark",
+    swatch: ["#0a1a1f", "#10252b", "#ff8a6b"],
+  },
+  {
+    id: "vice",
+    label: "Vice City",
+    hint: "Indigo night & bubblegum pink",
+    mode: "dark",
+    swatch: ["#1c1c34", "#29294a", "#ffb2c6"],
+  },
+  {
+    id: "cybermatcha",
+    label: "Cyber Matcha",
+    hint: "Obsidian carbon & neon matcha",
+    mode: "dark",
+    swatch: ["#0b0e0c", "#131916", "#3ce68a"],
+  },
+  {
+    id: "espresso",
+    label: "Smoked Espresso",
+    hint: "Dark roast & copper amber",
+    mode: "dark",
+    swatch: ["#13100e", "#1c1714", "#e58553"],
+  },
 ];
 
+LIGHT_THEMES.push(
+  {
+    id: "pastel",
+    label: "Pastel Snack Box",
+    hint: "Foxnut cream, seafoam & berry",
+    mode: "light",
+    swatch: ["#fbf8f2", "#fefcf8", "#267862"],
+  },
+  {
+    id: "kyoto",
+    label: "Kyoto Paper",
+    hint: "Warm washi paper & persimmon",
+    mode: "light",
+    swatch: ["#f8f7f4", "#fdfcfa", "#b83b24"],
+  },
+);
+
 export const ALL_THEMES = [...LIGHT_THEMES, ...DARK_THEMES];
+
+/** Page background of a theme — used for the browser / PWA bar colour. */
+export function themeColor(id: string, dark: boolean): string {
+  const key = id === "coral" ? "koka" : id;
+  const found = ALL_THEMES.find((t) => t.id === key);
+  return found ? found.swatch[0] : dark ? "#191213" : "#faf9f6";
+}
+
+/** Point <meta name="theme-color"> at the active theme so the browser / PWA bar matches. */
+export function applyThemeColor(id: string, dark: boolean): void {
+  if (typeof document === "undefined") return;
+  let meta = document.querySelector<HTMLMetaElement>(
+    'meta[name="theme-color"]',
+  );
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
+  }
+  meta.content = themeColor(id, dark);
+}

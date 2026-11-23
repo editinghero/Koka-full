@@ -6,8 +6,8 @@ import { getRepo } from "./repo.server";
 export type SessionData = { userId?: string };
 
 function config() {
-  const raw = envVar("SESSION_SECRET") || "koka-ultra-secure-session-encryption-secret-default-key";
-  const password = raw.length >= 32 ? raw : raw.padEnd(32, "!");
+  const password = envVar("SESSION_SECRET");
+  if (!password) throw new Error("SESSION_SECRET is not set");
   return {
     password,
     name: "koka-session",

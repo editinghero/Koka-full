@@ -87,6 +87,52 @@ export type MediaRanking = {
   allTime?: boolean | null;
 };
 
+export type MediaCharacter = {
+  id: number;
+  role: string;
+  name: string;
+  image?: string | null;
+};
+
+export type MediaStaff = {
+  id: number;
+  role: string;
+  name: string;
+  image?: string | null;
+};
+
+export type MediaExternalLink = {
+  id: number;
+  site: string;
+  url: string;
+  type?: string | null;
+  icon?: string | null;
+};
+
+export type MediaRelation = {
+  relationType: string;
+  id: number;
+  type?: MediaType;
+  title: string;
+  format?: string | null;
+  status?: string | null;
+  cover?: string | null;
+};
+
+export type MediaRecommendation = {
+  id: number;
+  type?: MediaType;
+  title: string;
+  cover?: string | null;
+  format?: string | null;
+  averageScore?: number | null;
+};
+
+export type AiringScheduleItem = {
+  episode: number;
+  airingAt: number;
+};
+
 export type AnimeMedia = {
   id: number;
   malId?: number | null;
@@ -94,6 +140,9 @@ export type AnimeMedia = {
   type?: MediaType;
   title: string;
   titleNative?: string | null;
+  englishTitle?: string | null;
+  romajiTitle?: string | null;
+  synonyms?: string[];
   cover?: string | null;
   banner?: string | null;
   format?: string | null;
@@ -104,10 +153,13 @@ export type AnimeMedia = {
   volumes?: number | null;
   duration?: number | null;
   airingStatus?: string | null;
+  /** Alias for airingStatus for convenience & exports */
+  status?: string | null;
   season?: string | null;
   seasonYear?: number | null;
   genres?: string[];
   studios?: string[];
+  allStudios?: { name: string; isMain?: boolean }[];
   averageScore?: number | null;
   meanScore?: number | null;
   popularity?: number | null;
@@ -117,6 +169,15 @@ export type AnimeMedia = {
   nextEpisode?: { episode: number; airingAt: number } | null;
   rankings?: MediaRanking[];
   statusDistribution?: StatusDistributionItem[];
+  tags?: string[];
+  isAdult?: boolean | null;
+  countryOfOrigin?: string | null;
+  characters?: MediaCharacter[];
+  staff?: MediaStaff[];
+  externalLinks?: MediaExternalLink[];
+  relations?: MediaRelation[];
+  recommendations?: MediaRecommendation[];
+  airingSchedule?: AiringScheduleItem[];
 };
 
 /** Total units (episodes for anime, chapters for manga). */
@@ -166,7 +227,9 @@ export function normalizeTag(tag: string): string {
 
 export function normalizeTags(tags?: string[] | null): string[] {
   if (!tags || !tags.length) return [];
-  const clean = tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean);
+  const clean = tags
+    .map((t) => String(t).trim().toLowerCase())
+    .filter((t) => Boolean(t) && t !== "anilist");
   return Array.from(new Set(clean));
 }
 
@@ -183,11 +246,19 @@ export type Note = {
   mediaType?: MediaType;
   title: string;
   body: string;
-  tags: string[];
+  tags?: string[];
   updatedAt: number;
 };
 
-export type FontOption = "default" | "satoshi" | "baloo2" | "outfit";
+export type FontOption =
+  | "default"
+  | "satoshi"
+  | "baloo2"
+  | "outfit"
+  | "spacegrotesk"
+  | "nunito"
+  | "agravepro"
+  | "playfair";
 
 export type Settings = {
   geminiKey: string;
@@ -206,7 +277,7 @@ export type Settings = {
 
 export const DEFAULT_SETTINGS: Settings = {
   geminiKey: "",
-  model: "gemini-2.5-flash",
+  model: "gemini-3.5-flash-lite",
   anilistUser: "",
   spoilerFree: true,
   theme: "dark",
@@ -217,13 +288,79 @@ export const DEFAULT_SETTINGS: Settings = {
   streamSecret: "",
 };
 
-/** Models available on Google's free tier of the Gemini API. */
+/** Models available on Google's Gemini API (with latest 3.5+, 3.8, and 4 Hydrogen). */
 export const GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.5-pro",
-  "gemini-2.0-flash",
-  "gemini-2.0-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
   "gemini-flash-latest",
   "gemini-flash-lite-latest",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
 ];
+
+export type FavoriteMedia = {
+  id: number;
+  title: string;
+  cover?: string | null;
+  format?: string | null;
+  year?: number | null;
+};
+
+export type FavoriteCharacter = {
+  id: number;
+  name: string;
+  image?: string | null;
+};
+
+export type FavoriteStaff = {
+  id: number;
+  name: string;
+  image?: string | null;
+  occupations?: string[];
+};
+
+export type UserStatItem = {
+  label: string;
+  count: number;
+  meanScore?: number | null;
+  minutesWatched?: number | null;
+  image?: string | null;
+};
+
+export type UserStats = {
+  count: number;
+  meanScore: number;
+  minutesWatched?: number;
+  episodesWatched?: number;
+  chaptersRead?: number;
+  volumesRead?: number;
+  statuses?: UserStatItem[];
+  formats?: UserStatItem[];
+  scores?: UserStatItem[];
+  genres?: UserStatItem[];
+  studios?: UserStatItem[];
+  voiceActors?: UserStatItem[];
+};
+
+export type UserProfile = {
+  id: number;
+  name: string;
+  about?: string | null;
+  avatar?: string | null;
+  banner?: string | null;
+  siteUrl?: string | null;
+  favorites?: {
+    anime?: FavoriteMedia[];
+    manga?: FavoriteMedia[];
+    characters?: FavoriteCharacter[];
+    voiceActors?: FavoriteStaff[];
+  };
+  animeStats?: UserStats | null;
+  mangaStats?: UserStats | null;
+  updatedAt: number;
+};

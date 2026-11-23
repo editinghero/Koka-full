@@ -7,10 +7,16 @@ import {
   EyeOff,
   Lock,
   LogOut,
+  RefreshCw,
   Tag,
   Trash2,
-  RefreshCw,
 } from "lucide-react";
+import {
+  getLibraryScanStatus,
+  getMediaConfig,
+  rescanMediaLibrary,
+  updateMediaConfig,
+} from "@/lib/media.functions";
 import { PageHeader } from "@/components/AppShell";
 import {
   clearCache,
@@ -19,29 +25,29 @@ import {
   useSession,
   useSettings,
 } from "@/lib/store";
-import {
-  getLibraryScanStatus,
-  getMediaConfig,
-  rescanMediaLibrary,
-  updateMediaConfig,
-} from "@/lib/media.functions";
 import { clearAllChatHistory } from "@/lib/chat-storage";
 import {
   changePassword,
   signOut,
   updateProfileName,
 } from "@/lib/auth.functions";
-import { clearLibraryAndNotes } from "@/lib/data.functions";
+import {
+  clearLibraryAndNotes,
+  listGeminiModelsServer,
+} from "@/lib/data.functions";
 import { clearPin, hasPin, lockNow, setPin } from "@/lib/pin";
 import { GEMINI_MODELS, normalizeTags, type FontOption } from "@/lib/types";
 import { DARK_THEMES, LIGHT_THEMES, type ThemePreset } from "@/lib/themes";
-import { FONT_OPTIONS } from "@/lib/fonts";
+import { CustomThemeSection } from "@/components/CustomThemeSection";
+import { setActiveCustomTheme } from "@/lib/custom-theme";
+import { FONT_OPTIONS, loadFontAssets } from "@/lib/fonts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { ThemeShuffleControls } from "@/components/ThemeShuffleControls";
 
 export const Route = createFileRoute("/settings")({
   head: () => ({
@@ -68,6 +74,27 @@ function SettingsPage() {
   const { setNotes } = useNotes();
   const [show, setShow] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [liveModels, setLiveModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+
+  useEffect(() => {
+    if (settings.geminiKey) {
+      setLoadingModels(true);
+      listGeminiModelsServer()
+        .then((models) => {
+          if (models && models.length > 0) {
+            setLiveModels(models);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setLoadingModels(false));
+    }
+  }, [settings.geminiKey]);
+
+  const availableModels = useMemo(
+    () => Array.from(new Set([...GEMINI_MODELS, ...liveModels])),
+    [liveModels],
+  );
 
   return (
     <>
@@ -121,11 +148,18 @@ function SettingsPage() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="model">Model</Label>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="model">Model</Label>
+                {loadingModels && (
+                  <span className="text-[11px] text-muted-foreground animate-pulse">
+                    Refreshing models…
+                  </span>
+                )}
+              </div>
               <select
                 id="model"
                 value={
-                  GEMINI_MODELS.includes(settings.model)
+                  availableModels.includes(settings.model)
                     ? settings.model
                     : "__custom"
                 }
@@ -136,14 +170,14 @@ function SettingsPage() {
                 }
                 className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
               >
-                {GEMINI_MODELS.map((m) => (
+                {availableModels.map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
                 ))}
                 <option value="__custom">Custom model ID…</option>
               </select>
-              {!GEMINI_MODELS.includes(settings.model) ? (
+              {!availableModels.includes(settings.model) ? (
                 <Input
                   value={settings.model}
                   onChange={(e) => update({ model: e.target.value })}
@@ -209,6 +243,7 @@ function SettingsPage() {
             active={settings.font ?? "default"}
             onPick={(font) => update({ font })}
           />
+          <ThemeShuffleControls />
 
           <div className="mt-6 border-t border-border pt-4">
             <p className="mb-2 text-xs font-medium text-muted-foreground">Theme mode</p>
@@ -234,21 +269,28 @@ function SettingsPage() {
               title="Light palettes — seasonal"
               themes={LIGHT_THEMES}
               active={settings.lightTheme}
-              onPick={(id) => update({ lightTheme: id, theme: "light" })}
+              onPick={(id) => {
+                setActiveCustomTheme("light", null);
+                update({ lightTheme: id, theme: "light" });
+              }}
             />
             <ThemeGrid
               title="Dark palettes"
               themes={DARK_THEMES}
               active={settings.darkTheme}
-              onPick={(id) => update({ darkTheme: id, theme: "dark" })}
+              onPick={(id) => {
+                setActiveCustomTheme("dark", null);
+                update({ darkTheme: id, theme: "dark" });
+              }}
             />
+            <CustomThemeSection />
           </div>
         </section>
 
+        <StreamingBridgeSection />
         <AccountSection />
         <TagManagerSection />
         <PinSection />
-        <LocalMediaLibrarySection />
 
         <section className="panel p-5">
           <h2 className="font-display text-sm font-semibold">Data</h2>
@@ -270,14 +312,17 @@ function SettingsPage() {
                 setLibrary([]);
                 setNotes([]);
                 toast.success("Library and notes cleared");
-              } catch (e: any) {
-                toast.error(e?.message ?? "Failed to clear data on server");
+              } catch (e) {
+                toast.error(
+                  e instanceof Error ? e.message : "Could not clear data",
+                );
               } finally {
                 setClearing(false);
               }
             }}
           >
-            <Trash2 className="h-3.5 w-3.5" /> {clearing ? "Clearing..." : "Clear library and notes"}
+            <Trash2 className="h-3.5 w-3.5" />{" "}
+            {clearing ? "Clearing…" : "Clear library and notes"}
           </Button>
         </section>
       </div>
@@ -292,6 +337,11 @@ function FontPicker({
   active: FontOption;
   onPick: (font: FontOption) => void;
 }) {
+  // Load every option so each button previews its own typeface.
+  useEffect(() => {
+    FONT_OPTIONS.forEach((f) => loadFontAssets(f.id));
+  }, []);
+
   return (
     <div className="mt-4">
       <p className="mb-2 text-xs font-medium text-muted-foreground">
@@ -366,6 +416,221 @@ function ThemeGrid({
         ))}
       </div>
     </div>
+  );
+}
+
+function StreamingBridgeSection() {
+  const { settings, update } = useSettings();
+  const [tunnelUrl, setTunnelUrl] = useState(settings.tunnelUrl ?? "");
+  const [tunnelSecret, setTunnelSecret] = useState(settings.streamSecret ?? "");
+  const [showSecret, setShowSecret] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const [nodeStatus, setNodeStatus] = useState<{
+    online: boolean;
+    nodeName?: string;
+    latencyMs?: number;
+    animeCount?: number;
+    mangaCount?: number;
+    errorMessage?: string;
+  } | null>(null);
+
+  const { data: scanState, refetch: refetchScan } = useQuery({
+    queryKey: ["media-scan-status"],
+    queryFn: () => getLibraryScanStatus(),
+    refetchInterval: 15000,
+  });
+
+  useEffect(() => {
+    setTunnelUrl(settings.tunnelUrl ?? "");
+    setTunnelSecret(settings.streamSecret ?? "");
+    import("@/lib/tunnel-client").then(({ probeTunnelNode }) => {
+      if (settings.tunnelUrl) {
+        probeTunnelNode(settings.tunnelUrl, settings.streamSecret).then(
+          setNodeStatus,
+        );
+      }
+    });
+  }, [settings.tunnelUrl, settings.streamSecret]);
+
+  const handleTestTunnel = async () => {
+    setIsTesting(true);
+    try {
+      const { probeTunnelNode, setStoredTunnelUrl, setStoredTunnelSecret } =
+        await import("@/lib/tunnel-client");
+      setStoredTunnelUrl(tunnelUrl);
+      setStoredTunnelSecret(tunnelSecret);
+      update({
+        tunnelUrl: tunnelUrl.trim().replace(/\/+$/, ""),
+        streamSecret: tunnelSecret.trim(),
+      });
+      const res = await probeTunnelNode(tunnelUrl, tunnelSecret);
+      setNodeStatus(res);
+      if (res.online) {
+        toast.success(`Connected to ${res.nodeName} (${res.latencyMs}ms)`);
+      } else {
+        toast.error(res.errorMessage || "Could not connect to streaming tunnel");
+      }
+    } catch {
+      toast.error("Failed to probe tunnel");
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleSaveAll = async () => {
+    setIsSaving(true);
+    try {
+      const { setStoredTunnelUrl, setStoredTunnelSecret, probeTunnelNode } =
+        await import("@/lib/tunnel-client");
+      setStoredTunnelUrl(tunnelUrl);
+      setStoredTunnelSecret(tunnelSecret);
+      update({
+        tunnelUrl: tunnelUrl.trim().replace(/\/+$/, ""),
+        streamSecret: tunnelSecret.trim(),
+      });
+      const res = await probeTunnelNode(tunnelUrl, tunnelSecret);
+      setNodeStatus(res);
+      toast.success("Streaming settings saved to Cloudflare database");
+      refetchScan();
+    } catch {
+      toast.error("Failed to update settings");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const totalAnimeEps =
+    scanState?.anime.reduce((acc, a) => acc + a.episodeCount, 0) ?? 0;
+  const totalMangaChs =
+    scanState?.manga.reduce((acc, m) => acc + m.chapterCount, 0) ?? 0;
+
+  return (
+    <section className="panel p-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="font-display text-sm font-semibold">
+            Streaming Bridge & Local Media
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Connect your local Desktop PC or Mobile Termux streamer to stream video and manga through Cloudflare Tunnel.
+          </p>
+        </div>
+        {nodeStatus && (
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border",
+              nodeStatus.online
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                : "border-border bg-secondary/50 text-muted-foreground",
+            )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                nodeStatus.online
+                  ? "bg-emerald-400 animate-pulse"
+                  : "bg-muted-foreground",
+              )}
+            />
+            {nodeStatus.online
+              ? `${nodeStatus.nodeName} (${nodeStatus.latencyMs}ms)`
+              : "Offline"}
+          </span>
+        )}
+      </div>
+
+      <div className="mt-4 space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="tunnel-url">Cloudflare Tunnel URL</Label>
+            <Input
+              id="tunnel-url"
+              value={tunnelUrl}
+              onChange={(e) => setTunnelUrl(e.target.value)}
+              placeholder="https://xxx.trycloudflare.com or https://stream.domain.com"
+              className="text-xs font-mono"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="tunnel-secret">Stream Secret Key</Label>
+            <div className="flex gap-2">
+              <Input
+                id="tunnel-secret"
+                type={showSecret ? "text" : "password"}
+                value={tunnelSecret}
+                onChange={(e) => setTunnelSecret(e.target.value)}
+                placeholder="Paste secret from koka-streamer/config.json"
+                className="text-xs font-mono"
+              />
+              <Button
+                variant="outline"
+                size="icon"
+                type="button"
+                onClick={() => setShowSecret((s) => !s)}
+                aria-label="Toggle secret visibility"
+                className="shrink-0"
+              >
+                {showSecret ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <Eye className="h-4 w-4" />
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div className="flex flex-wrap gap-2 text-xs">
+            {nodeStatus?.online ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-400">
+                  Streamer Anime: <strong>{nodeStatus.animeCount} series</strong>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-400">
+                  Streamer Manga: <strong>{nodeStatus.mangaCount} series</strong>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/40 px-2.5 py-1 font-medium">
+                  Local Anime: <strong>{scanState?.anime.length ?? 0} titles</strong> ({totalAnimeEps} eps)
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/40 px-2.5 py-1 font-medium">
+                  Local Manga: <strong>{scanState?.manga.length ?? 0} titles</strong> ({totalMangaChs} chs)
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleTestTunnel}
+              disabled={isTesting || !tunnelUrl}
+              className="h-8 text-xs gap-1.5"
+            >
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", isTesting && "animate-spin")}
+              />
+              {isTesting ? "Testing..." : "Test Connection"}
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleSaveAll}
+              disabled={isSaving || isScanning}
+              className="h-8 text-xs"
+            >
+              {isSaving ? "Saving..." : "Save Settings"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -717,217 +982,6 @@ function TagManagerSection() {
           or inside your notes.
         </p>
       )}
-    </section>
-  );
-}
-
-function LocalMediaLibrarySection() {
-  const { settings, update } = useSettings();
-  const [tunnelUrl, setTunnelUrl] = useState(settings.tunnelUrl || "");
-  const [tunnelSecret, setTunnelSecret] = useState(settings.streamSecret || "");
-  const [showSecret, setShowSecret] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isScanning, setIsScanning] = useState(false);
-  const [isTesting, setIsTesting] = useState(false);
-  const [nodeStatus, setNodeStatus] = useState<import("@/lib/tunnel-client").ConnectedNodeInfo | null>(null);
-
-  const { data: scanState, refetch: refetchScan } = useQuery({
-    queryKey: ["settingsLibraryScan"],
-    queryFn: () => getLibraryScanStatus(),
-  });
-
-  useEffect(() => {
-    if (settings.tunnelUrl) setTunnelUrl(settings.tunnelUrl);
-    if (settings.streamSecret) setTunnelSecret(settings.streamSecret);
-
-    import("@/lib/tunnel-client").then(({ getStoredTunnelUrl, getStoredTunnelSecret, probeTunnelNode }) => {
-      const u = settings.tunnelUrl || getStoredTunnelUrl();
-      const s = settings.streamSecret || getStoredTunnelSecret();
-      if (!tunnelUrl && u) setTunnelUrl(u);
-      if (!tunnelSecret && s) setTunnelSecret(s);
-      if (u) {
-        probeTunnelNode(u, s).then(setNodeStatus);
-      }
-    });
-  }, [settings.tunnelUrl, settings.streamSecret]);
-
-  const handleTestTunnel = async () => {
-    setIsTesting(true);
-    try {
-      const { probeTunnelNode, setStoredTunnelUrl, setStoredTunnelSecret } = await import("@/lib/tunnel-client");
-      setStoredTunnelUrl(tunnelUrl);
-      setStoredTunnelSecret(tunnelSecret);
-      update({
-        tunnelUrl: tunnelUrl.trim().replace(/\/+$/, ""),
-        streamSecret: tunnelSecret.trim(),
-      });
-      const res = await probeTunnelNode(tunnelUrl, tunnelSecret);
-      setNodeStatus(res);
-      if (res.online) {
-        toast.success(`Connected to ${res.nodeName} (${res.latencyMs}ms)`);
-      } else {
-        toast.error(res.errorMessage || "Could not connect to streaming tunnel");
-      }
-    } catch (err) {
-      toast.error("Failed to probe tunnel");
-    } finally {
-      setIsTesting(false);
-    }
-  };
-
-  const handleSaveAll = async () => {
-    setIsSaving(true);
-    try {
-      const { setStoredTunnelUrl, setStoredTunnelSecret, probeTunnelNode } = await import("@/lib/tunnel-client");
-      setStoredTunnelUrl(tunnelUrl);
-      setStoredTunnelSecret(tunnelSecret);
-      update({
-        tunnelUrl: tunnelUrl.trim().replace(/\/+$/, ""),
-        streamSecret: tunnelSecret.trim(),
-      });
-      const res = await probeTunnelNode(tunnelUrl, tunnelSecret);
-      setNodeStatus(res);
-      toast.success("Streaming settings saved to Cloudflare database");
-      refetchScan();
-    } catch (err) {
-      toast.error("Failed to update settings");
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleRescan = async () => {
-    setIsScanning(true);
-    try {
-      await rescanMediaLibrary();
-      toast.success("Library re-scan complete");
-      refetchScan();
-    } catch (err) {
-      toast.error("Failed to re-scan library");
-    } finally {
-      setIsScanning(false);
-    }
-  };
-
-  const totalAnimeEps =
-    scanState?.anime.reduce((acc, a) => acc + a.episodeCount, 0) ?? 0;
-  const totalMangaChs =
-    scanState?.manga.reduce((acc, m) => acc + m.chapterCount, 0) ?? 0;
-
-  return (
-    <section className="panel p-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="font-display text-sm font-semibold">
-            Streaming Bridge & Local Media
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Connect your local Desktop PC or Mobile Termux streamer to stream video and manga through Cloudflare Tunnel.
-          </p>
-        </div>
-        {nodeStatus && (
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border",
-              nodeStatus.online
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                : "border-border bg-secondary/50 text-muted-foreground"
-            )}
-          >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                nodeStatus.online ? "bg-emerald-400 animate-pulse" : "bg-muted-foreground"
-              )}
-            />
-            {nodeStatus.online ? `${nodeStatus.nodeName} (${nodeStatus.latencyMs}ms)` : "Offline"}
-          </span>
-        )}
-      </div>
-
-      <div className="mt-4 space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="tunnel-url">Cloudflare Tunnel URL</Label>
-            <Input
-              id="tunnel-url"
-              value={tunnelUrl}
-              onChange={(e) => setTunnelUrl(e.target.value)}
-              placeholder="https://xxx.trycloudflare.com or https://stream.domain.com"
-              className="text-xs font-mono"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="tunnel-secret">Stream Secret Key</Label>
-            <div className="flex gap-2">
-              <Input
-                id="tunnel-secret"
-                type={showSecret ? "text" : "password"}
-                value={tunnelSecret}
-                onChange={(e) => setTunnelSecret(e.target.value)}
-                placeholder="Paste secret from koka-streamer/config.json"
-                className="text-xs font-mono"
-              />
-              <Button
-                variant="outline"
-                size="icon"
-                type="button"
-                onClick={() => setShowSecret((s) => !s)}
-                aria-label="Toggle secret visibility"
-                className="shrink-0"
-              >
-                {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <div className="flex flex-wrap gap-2 text-xs">
-            {nodeStatus?.online ? (
-              <>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-400">
-                  Streamer Anime: <strong>{nodeStatus.animeCount} series</strong>
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-400">
-                  Streamer Manga: <strong>{nodeStatus.mangaCount} series</strong>
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/40 px-2.5 py-1 font-medium">
-                  Local Anime: <strong>{scanState?.anime.length ?? 0} titles</strong> ({totalAnimeEps} eps)
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/40 px-2.5 py-1 font-medium">
-                  Local Manga: <strong>{scanState?.manga.length ?? 0} titles</strong> ({totalMangaChs} chs)
-                </span>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleTestTunnel}
-              disabled={isTesting || !tunnelUrl}
-              className="h-8 text-xs gap-1.5"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", isTesting && "animate-spin")} />
-              {isTesting ? "Testing..." : "Test Connection"}
-            </Button>
-            <Button
-              size="sm"
-              onClick={handleSaveAll}
-              disabled={isSaving || isScanning}
-              className="h-8 text-xs"
-            >
-              {isSaving ? "Saving..." : "Save Settings"}
-            </Button>
-          </div>
-        </div>
-      </div>
     </section>
   );
 }

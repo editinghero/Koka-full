@@ -1,4 +1,4 @@
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import {
   LayoutDashboard,
   Library,
@@ -12,17 +12,27 @@ import {
   Import,
   Search as SearchIcon,
   MoreHorizontal,
+  MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
   X,
 } from "lucide-react";
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { useMediaMode, useSettings } from "@/lib/store";
+import {
+  useCommunityPopup,
+  useMediaMode,
+  useSettings,
+} from "@/lib/store";
+import { CommunityPopup } from "@/components/CommunityPopup";
 import { GlobalSearch, SearchTrigger } from "@/components/GlobalSearch";
+import { applyThemeColor } from "@/lib/themes";
+import { applyActiveCustomTheme } from "@/lib/custom-theme";
 import { NotificationsDropdown } from "@/components/NotificationsDropdown";
+import { useAiringNotifier } from "@/lib/use-airing-notifier";
 import { SplashScreen } from "@/components/SplashScreen";
 import type { MediaType } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useLaunchShuffle } from "@/lib/use-launch-shuffle";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -49,10 +59,7 @@ const SECONDARY_NAV = NAV.filter(
 
 function ThemeToggle() {
   const { settings, update } = useSettings();
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-
-  const dark = mounted ? settings.theme === "dark" : true;
+  const dark = settings.theme === "dark";
   return (
     <button
       onClick={() => update({ theme: dark ? "light" : "dark" })}
@@ -66,22 +73,6 @@ function ThemeToggle() {
 
 function ModeSwitch({ className }: { className?: string }) {
   const { mode, setMode } = useMediaMode();
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-
-  const currentMode = mounted ? mode : "ANIME";
-  const navigate = useNavigate();
-  const routerState = useRouterState();
-  const pathname = routerState.location.pathname;
-
-  const handleModeChange = (newMode: MediaType) => {
-    if (newMode === mode) return;
-    setMode(newMode);
-    if (pathname.startsWith("/anime/")) {
-      navigate({ to: "/" });
-    }
-  };
-
   const options: { value: MediaType; label: string }[] = [
     { value: "ANIME", label: "Anime" },
     { value: "MANGA", label: "Manga" },
@@ -96,13 +87,13 @@ function ModeSwitch({ className }: { className?: string }) {
       )}
     >
       {options.map((o) => {
-        const active = currentMode === o.value;
+        const active = mode === o.value;
         return (
           <button
             key={o.value}
             role="tab"
             aria-selected={active}
-            onClick={() => handleModeChange(o.value)}
+            onClick={() => setMode(o.value)}
             className={cn(
               "rounded-full px-3 py-1 text-xs font-medium transition-all duration-300 active:scale-95",
               active
@@ -173,6 +164,7 @@ function NavGrid({
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { settings } = useSettings();
+  const { openPopup } = useCommunityPopup();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [searchOpen, setSearchOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -182,10 +174,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   const dark = settings.theme === "dark";
   const preset = dark ? settings.darkTheme : settings.lightTheme;
 
+  useAiringNotifier();
+  useLaunchShuffle();
+
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("dark", dark);
     root.dataset["theme"] = preset;
+    applyThemeColor(preset, dark);
+    applyActiveCustomTheme(dark);
   }, [dark, preset]);
 
   useEffect(() => {
@@ -214,54 +211,59 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-background">
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-30 hidden flex-col justify-between border-r border-border/80 bg-card/90 p-4 backdrop-blur-2xl transition-all duration-300 md:flex",
-          collapsed ? "w-16 items-center px-2" : "w-60",
+          "fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-sidebar-border bg-sidebar px-3 py-5 transition-all duration-300 md:flex",
+          collapsed ? "w-16" : "w-60",
         )}
       >
-        <div className="flex flex-col gap-6">
-          <Link
-            to="/"
-            className={cn(
-              "flex items-center gap-3 transition-opacity hover:opacity-80",
-              collapsed && "justify-center",
-            )}
-          >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-[var(--shadow-soft)]">
-              <span className="font-display text-base font-bold">K</span>
+        <Link
+          to="/"
+          className={cn(
+            "mb-6 flex items-center gap-2",
+            collapsed ? "justify-center px-0" : "px-2",
+          )}
+        >
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary font-display text-sm font-semibold text-primary-foreground">
+            K
+          </span>
+          {!collapsed ? (
+            <div className="leading-tight">
+              <p className="font-display text-sm font-semibold">Koka</p>
+              <p className="text-[11px] text-muted-foreground">
+                Anime & manga workspace
+              </p>
             </div>
-            {!collapsed ? (
-              <span className="font-display text-lg font-bold tracking-tight">
-                Koka
-              </span>
-            ) : null}
-          </Link>
+          ) : null}
+        </Link>
 
-          <nav className="flex flex-col gap-1">
-            {NAV.map((item) => {
-              const active =
-                item.to === "/"
-                  ? pathname === "/"
-                  : pathname.startsWith(item.to);
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  title={collapsed ? item.label : undefined}
-                  className={cn(
-                    "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-all duration-200 active:scale-95",
-                    collapsed && "justify-center px-0",
-                    active
-                      ? "bg-primary text-primary-foreground shadow-[var(--shadow-soft)]"
-                      : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-                  )}
-                >
-                  <item.icon className="h-4 w-4 shrink-0" />
-                  {!collapsed ? <span>{item.label}</span> : null}
-                </Link>
-              );
-            })}
-          </nav>
-        </div>
+        {!collapsed ? (
+          <div className="mb-3">
+            <SearchTrigger onClick={() => setSearchOpen(true)} />
+          </div>
+        ) : null}
+
+        <nav className="flex flex-1 flex-col gap-0.5">
+          {NAV.map((item) => {
+            const active =
+              item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                title={collapsed ? item.label : undefined}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg py-2 text-sm transition-all duration-200",
+                  collapsed ? "justify-center px-0" : "px-2.5",
+                  active
+                    ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                    : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
+                )}
+              >
+                <item.icon className="h-4 w-4 shrink-0" />
+                {!collapsed ? item.label : null}
+              </Link>
+            );
+          })}
+        </nav>
 
         <div
           className={cn(
@@ -290,15 +292,26 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div className={cn(collapsed ? "md:pl-16" : "md:pl-60")}>
         {/* desktop top header */}
-        <header className="sticky top-0 z-20 hidden border-b border-border/80 glass-header px-8 py-3 will-change-transform md:block">
+        <header className="sticky top-0 z-20 hidden border-b border-border bg-background/80 px-8 py-3 backdrop-blur-[14px] will-change-transform md:block">
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4">
             <ModeSwitch />
             <div className="flex items-center gap-2">
               <div className="w-56">
                 <SearchTrigger onClick={() => setSearchOpen(true)} />
               </div>
+              <button
+                type="button"
+                onClick={() => openPopup({ view: "opener", media: null })}
+                aria-label="Community"
+                title="Community"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-foreground active:scale-95"
+              >
+                <MessagesSquare className="h-4 w-4" />
+              </button>
               <NotificationsDropdown />
-              <ThemeToggle />
+              <div className="hidden lg:block">
+                <ThemeToggle />
+              </div>
             </div>
           </div>
         </header>
@@ -309,6 +322,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             <ModeSwitch />
             <div className="flex items-center gap-2">
               <button
+                type="button"
+                onClick={() => openPopup({ view: "opener", media: null })}
+                aria-label="Community"
+                title="Community"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted-foreground transition-all duration-200 hover:text-foreground active:scale-95"
+              >
+                <MessagesSquare className="h-4 w-4" />
+              </button>
+              <button
                 onClick={() => setSearchOpen(true)}
                 aria-label="Search"
                 className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted-foreground transition-all duration-200 hover:text-foreground active:scale-95"
@@ -316,13 +338,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <SearchIcon className="h-4 w-4" />
               </button>
               <NotificationsDropdown />
-              <Link
-                to="/settings"
-                aria-label="Settings"
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted-foreground transition-all duration-200 hover:text-foreground active:scale-95"
-              >
-                <SettingsIcon className="h-4 w-4" />
-              </Link>
               <ThemeToggle />
             </div>
           </div>
@@ -350,14 +365,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label={item.label}
                 onClick={() => setSheetOpen(false)}
                 className={cn(
-                  "flex flex-1 flex-col items-center gap-0.5 rounded-full px-2 py-1.5 text-[10px] transition-all duration-200 active:scale-95",
+                  "flex flex-1 flex-col items-center gap-0.5 rounded-full py-1 text-[11px] font-medium transition-all duration-200",
                   active
-                    ? "bg-secondary font-medium text-foreground"
-                    : "text-muted-foreground",
+                    ? "bg-primary text-primary-foreground font-semibold"
+                    : "text-muted-foreground hover:text-foreground active:scale-95",
                 )}
               >
-                <item.icon className="h-4 w-4" />
-                {item.label}
+                <item.icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
               </Link>
             );
           })}
@@ -366,13 +381,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-label={sheetOpen ? "Close menu" : "More"}
             aria-expanded={sheetOpen}
             className={cn(
-              "flex flex-1 flex-col items-center gap-0.5 rounded-full px-2 py-1.5 text-[10px] transition-all duration-200 active:scale-95",
+              "flex flex-1 flex-col items-center gap-0.5 rounded-full py-1 text-[11px] font-medium transition-all duration-200",
               sheetOpen
-                ? "bg-secondary font-medium text-foreground"
-                : "text-muted-foreground",
+                ? "bg-primary text-primary-foreground font-semibold"
+                : "text-muted-foreground hover:text-foreground active:scale-95",
             )}
           >
-            <span className="relative flex h-4 w-4 items-center justify-center">
+            <span className="relative flex h-4 w-4 items-center justify-center shrink-0">
               <MoreHorizontal
                 className={cn(
                   "absolute h-4 w-4 transition-all duration-200",
@@ -386,7 +401,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 )}
               />
             </span>
-            {sheetOpen ? "Close" : "More"}
+            <span>{sheetOpen ? "Close" : "More"}</span>
           </button>
         </div>
       </nav>
@@ -397,7 +412,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-label="Close menu"
             onClick={() => setSheetOpen(false)}
             className={cn(
-              "absolute inset-0 bg-background/70 backdrop-blur-md duration-200",
+              "absolute inset-0 bg-background/60 backdrop-blur-sm duration-200",
               sheetOpen
                 ? "animate-in fade-in-0"
                 : "animate-out fade-out-0 fill-mode-forwards",
@@ -411,7 +426,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 : "animate-out fade-out-0 slide-out-to-bottom-8 fill-mode-forwards",
             )}
           >
-            <div className="rounded-3xl border border-border/80 bg-background/92 p-3 shadow-[var(--shadow-soft)] backdrop-blur-3xl">
+            <div className="rounded-3xl border border-border bg-background/95 p-3 shadow-[var(--shadow-soft)] backdrop-blur-md">
               <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-border" />
               <NavGrid
                 items={SECONDARY_NAV}
@@ -424,6 +439,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       ) : null}
 
       <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} />
+      <CommunityPopup />
       <SplashScreen />
     </div>
   );
@@ -439,8 +455,8 @@ export function PageHeader({
   action?: ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div>
+    <div className="mb-6 flex items-start justify-between gap-3">
+      <div className="min-w-0 flex-1">
         <h1 className="font-display text-2xl font-semibold md:text-3xl">
           {title}
         </h1>

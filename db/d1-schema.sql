@@ -1,9 +1,11 @@
--- Koka — Cloudflare D1 Schema & Migrations
+-- Koka — Cloudflare D1 Schema & Migrations (merged: koka + koka-full)
 -- Apply with:
 --   npx wrangler d1 execute kokaaq --remote --file db/d1-schema.sql
 --
--- Contains: Users, encrypted Settings, Library entries, Notes, Import logs,
--- Watch progress, Manga/Novel read progress, and Multi-Device Local Media Links.
+-- Contains: Users, encrypted Settings (with tunnel_url & stream_secret),
+-- Library entries, Notes, Communities, User profiles, Rate limits,
+-- Import logs, Watch progress, Manga/Novel read progress, Local media links,
+-- and Metadata cache.
 
 CREATE TABLE IF NOT EXISTS users (
   id            TEXT PRIMARY KEY,
@@ -72,6 +74,26 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS idx_notes_updated
   ON notes (user_id, media_type, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS communities (
+  user_id      TEXT    NOT NULL,
+  id           TEXT    NOT NULL,
+  platform     TEXT    NOT NULL,     -- reddit | x | custom
+  name         TEXT    NOT NULL,
+  handle       TEXT    NOT NULL,
+  url          TEXT    NOT NULL,
+  category     TEXT    NOT NULL,
+  description  TEXT,
+  media_id     INTEGER,
+  media_type   TEXT,
+  media_title  TEXT,
+  media_cover  TEXT,
+  is_default   INTEGER NOT NULL DEFAULT 0,
+  pinned       INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS import_log (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    TEXT NOT NULL,
@@ -80,6 +102,20 @@ CREATE TABLE IF NOT EXISTS import_log (
   count      INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id      TEXT PRIMARY KEY,
+  profile_data TEXT NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key          TEXT PRIMARY KEY,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  updated_at   INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS watch_progress (
@@ -93,7 +129,7 @@ CREATE TABLE IF NOT EXISTS watch_progress (
   PRIMARY KEY (slug, season, episode_file)
 );
 
-CREATE INDEX IF NOT EXISTS idx_watch_progress_lastWatched 
+CREATE INDEX IF NOT EXISTS idx_watch_progress_lastWatched
   ON watch_progress(last_watched_at DESC);
 
 CREATE TABLE IF NOT EXISTS read_progress (
@@ -106,7 +142,7 @@ CREATE TABLE IF NOT EXISTS read_progress (
   PRIMARY KEY (slug, chapter_file)
 );
 
-CREATE INDEX IF NOT EXISTS idx_read_progress_lastRead 
+CREATE INDEX IF NOT EXISTS idx_read_progress_lastRead
   ON read_progress(last_read_at DESC);
 
 CREATE TABLE IF NOT EXISTS local_media_links (

@@ -1,9 +1,10 @@
 /**
  * Server-only data layer.
  *
- * Uses a robust, local SQLite database via @libsql/client when local,
- * and Cloudflare D1 when deployed to Cloudflare Pages.
- * Full offline/local-first data persistence with zero native build crashes.
+ * Primary target: Cloudflare D1 (binding `DB`). See docs/cloudflare-d1.md.
+ * When no D1 binding is present (local / `vite dev`), an equivalent
+ * JSON-file store is used so the app behaves identically. Both implement the
+ * same `Repo` interface, so switching is transparent to the rest of the app.
  */
 import {
   normalizeTags,
@@ -11,9 +12,10 @@ import {
   type LibraryEntry,
   type MediaType,
   type Note,
+  type UserProfile,
 } from "@/lib/types";
-import { ensureDbInitialized } from "./db.server";
-import type { D1Database } from "./d1.server";
+import type { CommunityCategory, CommunityItem } from "@/lib/community-utils";
+import { getD1, type D1Database } from "./runtime.server";
 
 export type StoredUser = {
   id: string;
@@ -31,7 +33,7 @@ export type SettingsRow = {
   theme: string;
   light_theme: string;
   dark_theme: string;
-  font?: string;
+  font: string;
   media_mode: string;
   tunnel_url?: string;
   stream_secret?: string;
@@ -47,7 +49,7 @@ export type ImportLogRow = {
 
 export const DEFAULT_SETTINGS_ROW: SettingsRow = {
   gemini_key: "",
-  model: "gemini-2.5-flash",
+  model: "gemini-3.5-flash-lite",
   anilist_user: "",
   spoiler_free: 1,
   theme: "dark",
@@ -72,6 +74,10 @@ export type Repo = {
   listLibrary(userId: string): Promise<LibraryEntry[]>;
   upsertEntries(userId: string, entries: LibraryEntry[]): Promise<void>;
   deleteEntry(userId: string, type: MediaType, mediaId: number): Promise<void>;
+  deleteEntries(
+    userId: string,
+    entries: { mediaType: MediaType; mediaId: number }[],
+  ): Promise<void>;
   replaceLibrary(
     userId: string,
     entries: LibraryEntry[],
@@ -93,6 +99,16 @@ export type Repo = {
     entry: { source: string; mode: string; count: number },
   ): Promise<void>;
   listImportLog(userId: string): Promise<ImportLogRow[]>;
+
+  getUserProfile(userId: string): Promise<UserProfile | null>;
+  saveUserProfile(userId: string, profile: UserProfile): Promise<void>;
+
+  listCommunities(userId: string): Promise<CommunityItem[]>;
+  upsertCommunities(
+    userId: string,
+    communities: CommunityItem[],
+  ): Promise<void>;
+  deleteCommunity(userId: string, id: string): Promise<void>;
 };
 
 const typeOf = (e: LibraryEntry): MediaType =>
@@ -100,513 +116,172 @@ const typeOf = (e: LibraryEntry): MediaType =>
 const noteTypeOf = (n: Note): MediaType =>
   n.mediaType === "MANGA" ? "MANGA" : "ANIME";
 
-function sqliteRepo(): Repo {
-  return {
-    async userByEmail(email: string): Promise<StoredUser | null> {
-      const db = await ensureDbInitialized();
-      const res = await db.execute({
-        sql: "SELECT * FROM users WHERE email = ? LIMIT 1",
-        args: [email],
-      });
-      const row = res.rows[0];
-      if (!row) return null;
-      return {
-        id: String(row["id"]),
-        email: String(row["email"]),
-        name: String(row["name"]),
-        password_hash: String(row["password_hash"]),
-        created_at: Number(row["created_at"]),
-      };
-    },
-    async userById(id: string): Promise<StoredUser | null> {
-      const db = await ensureDbInitialized();
-      const res = await db.execute({
-        sql: "SELECT * FROM users WHERE id = ? LIMIT 1",
-        args: [id],
-      });
-      const row = res.rows[0];
-      if (!row) return null;
-      return {
-        id: String(row["id"]),
-        email: String(row["email"]),
-        name: String(row["name"]),
-        password_hash: String(row["password_hash"]),
-        created_at: Number(row["created_at"]),
-      };
-    },
-    async createUser(user: StoredUser): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-        args: [
-          user.id,
-          user.email,
-          user.name,
-          user.password_hash,
-          user.created_at,
-        ],
-      });
-    },
-    async updateUserName(id: string, name: string): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: "UPDATE users SET name = ? WHERE id = ?",
-        args: [name, id],
-      });
-    },
-    async updateUserPassword(id: string, hash: string): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: "UPDATE users SET password_hash = ? WHERE id = ?",
-        args: [hash, id],
-      });
-    },
+/* ============================== D1 backend ============================== */
 
-    async getSettings(userId: string): Promise<SettingsRow> {
-      const db = await ensureDbInitialized();
-      const res = await db.execute({
-        sql: "SELECT * FROM settings WHERE user_id = ? LIMIT 1",
-        args: [userId],
-      });
-      const row = res.rows[0];
-      if (!row) return DEFAULT_SETTINGS_ROW;
-      return {
-        gemini_key: row["gemini_key"] ? String(row["gemini_key"]) : "",
-        model: row["model"] ? String(row["model"]) : DEFAULT_SETTINGS_ROW.model,
-        anilist_user: row["anilist_user"] ? String(row["anilist_user"]) : "",
-        spoiler_free:
-          row["spoiler_free"] !== null ? Number(row["spoiler_free"]) : 1,
-        theme: row["theme"] ? String(row["theme"]) : "dark",
-        light_theme: row["light_theme"] ? String(row["light_theme"]) : "paper",
-        dark_theme: row["dark_theme"] ? String(row["dark_theme"]) : "umi",
-        font: row["font"] ? String(row["font"]) : "default",
-        media_mode: row["media_mode"] ? String(row["media_mode"]) : "ANIME",
-        tunnel_url: row["tunnel_url"] ? String(row["tunnel_url"]) : "",
-        stream_secret: row["stream_secret"] ? String(row["stream_secret"]) : "",
-      };
-    },
-    async saveSettings(userId: string, row: SettingsRow): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: `INSERT INTO settings (user_id, gemini_key, model, anilist_user, spoiler_free, theme, light_theme, dark_theme, font, media_mode, tunnel_url, stream_secret, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           gemini_key = excluded.gemini_key,
-           model = excluded.model,
-           anilist_user = excluded.anilist_user,
-           spoiler_free = excluded.spoiler_free,
-           theme = excluded.theme,
-           light_theme = excluded.light_theme,
-           dark_theme = excluded.dark_theme,
-           font = excluded.font,
-           media_mode = excluded.media_mode,
-           tunnel_url = excluded.tunnel_url,
-           stream_secret = excluded.stream_secret,
-           updated_at = excluded.updated_at`,
-        args: [
-          userId,
-          row.gemini_key,
-          row.model,
-          row.anilist_user,
-          row.spoiler_free,
-          row.theme,
-          row.light_theme,
-          row.dark_theme,
-          row.font ?? "default",
-          row.media_mode,
-          row.tunnel_url ?? "",
-          row.stream_secret ?? "",
-          Date.now(),
-        ],
-      });
-    },
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
+     id TEXT PRIMARY KEY,
+     email TEXT NOT NULL UNIQUE,
+     name TEXT NOT NULL,
+     password_hash TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS settings (
+     user_id TEXT PRIMARY KEY,
+     gemini_key TEXT,
+     model TEXT,
+     anilist_user TEXT,
+     spoiler_free INTEGER NOT NULL DEFAULT 1,
+     theme TEXT NOT NULL DEFAULT 'dark',
+     light_theme TEXT NOT NULL DEFAULT 'paper',
+     dark_theme TEXT NOT NULL DEFAULT 'umi',
+     font TEXT NOT NULL DEFAULT 'default',
+     media_mode TEXT NOT NULL DEFAULT 'ANIME',
+     updated_at INTEGER
+   )`,
+  `CREATE TABLE IF NOT EXISTS library_entries (
+     user_id TEXT NOT NULL,
+     media_type TEXT NOT NULL,
+     media_id INTEGER NOT NULL,
+     status TEXT NOT NULL,
+     progress INTEGER NOT NULL DEFAULT 0,
+     score REAL,
+     favorite INTEGER NOT NULL DEFAULT 0,
+     started_at TEXT,
+     completed_at TEXT,
+     repeat_count INTEGER,
+     is_rewatching INTEGER NOT NULL DEFAULT 0,
+     custom_links TEXT NOT NULL DEFAULT '[]',
+     tags TEXT NOT NULL DEFAULT '[]',
+     custom_lists TEXT NOT NULL DEFAULT '[]',
+     media TEXT NOT NULL,
+     updated_at INTEGER NOT NULL,
+     added_at INTEGER NOT NULL,
+     PRIMARY KEY (user_id, media_type, media_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS notes (
+     user_id TEXT NOT NULL,
+     media_type TEXT NOT NULL,
+     media_id INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     body TEXT NOT NULL DEFAULT '',
+     tags TEXT NOT NULL DEFAULT '[]',
+     updated_at INTEGER NOT NULL,
+     PRIMARY KEY (user_id, media_type, media_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS import_log (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     user_id TEXT NOT NULL,
+     source TEXT NOT NULL,
+     mode TEXT NOT NULL,
+     count INTEGER NOT NULL,
+     created_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS user_profiles (
+     user_id TEXT PRIMARY KEY,
+     profile_data TEXT NOT NULL,
+     updated_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS communities (
+     user_id TEXT NOT NULL,
+     id TEXT NOT NULL,
+     platform TEXT NOT NULL,
+     name TEXT NOT NULL,
+     handle TEXT NOT NULL,
+     url TEXT NOT NULL,
+     category TEXT NOT NULL,
+     description TEXT,
+     media_id INTEGER,
+     media_type TEXT,
+     media_title TEXT,
+     media_cover TEXT,
+     is_default INTEGER NOT NULL DEFAULT 0,
+     pinned INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (user_id, id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS rate_limits (
+     key TEXT PRIMARY KEY,
+     attempts INTEGER NOT NULL DEFAULT 0,
+     locked_until INTEGER NOT NULL DEFAULT 0,
+     updated_at INTEGER NOT NULL
+   )`,
+];
 
-    async listLibrary(userId: string): Promise<LibraryEntry[]> {
-      const db = await ensureDbInitialized();
-      const res = await db.execute({
-        sql: "SELECT * FROM library_entries WHERE user_id = ?",
-        args: [userId],
-      });
-      return res.rows.map((r) => ({
-        media: JSON.parse(String(r["media"])),
-        status: r["status"] as LibraryEntry["status"],
-        progress: Number(r["progress"] ?? 0),
-        score:
-          r["score"] !== null && r["score"] !== undefined
-            ? Number(r["score"])
-            : null,
-        favorite: Number(r["favorite"]) === 1,
-        startedAt: r["started_at"] ? String(r["started_at"]) : null,
-        completedAt: r["completed_at"] ? String(r["completed_at"]) : null,
-        repeat:
-          r["repeat_count"] !== null && r["repeat_count"] !== undefined
-            ? Number(r["repeat_count"])
-            : null,
-        isRewatching: Number(r["is_rewatching"] ?? 0) === 1,
-        customLinks: (() => {
-          try {
-            return JSON.parse(String(r["custom_links"] ?? "[]")) as CustomLink[];
-          } catch {
-            return [];
-          }
-        })(),
-        tags: normalizeTags(JSON.parse(String(r["tags"] ?? "[]")) as string[]),
-        customLists: normalizeTags(
-          JSON.parse(String(r["custom_lists"] ?? "[]")) as string[],
-        ),
-        updatedAt: Number(r["updated_at"] ?? Date.now()),
-        addedAt: Number(r["added_at"] ?? Date.now()),
-      }));
-    },
-    async upsertEntries(
-      userId: string,
-      entries: LibraryEntry[],
-    ): Promise<void> {
-      if (entries.length === 0) return;
-      const db = await ensureDbInitialized();
-      const stmts = entries.map((e) => ({
-        sql: `INSERT INTO library_entries (
-          user_id, media_type, media_id, status, progress, score, favorite,
-          started_at, completed_at, repeat_count, is_rewatching, custom_links, tags, custom_lists, media,
-          updated_at, added_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_id, media_type, media_id) DO UPDATE SET
-          status = excluded.status,
-          progress = excluded.progress,
-          score = excluded.score,
-          favorite = excluded.favorite,
-          started_at = excluded.started_at,
-          completed_at = excluded.completed_at,
-          repeat_count = excluded.repeat_count,
-          is_rewatching = excluded.is_rewatching,
-          custom_links = excluded.custom_links,
-          tags = excluded.tags,
-          custom_lists = excluded.custom_lists,
-          media = excluded.media,
-          updated_at = excluded.updated_at`,
-        args: [
-          userId,
-          typeOf(e),
-          e.media.id,
-          e.status,
-          e.progress ?? 0,
-          e.score ?? null,
-          e.favorite ? 1 : 0,
-          e.startedAt ?? null,
-          e.completedAt ?? null,
-          e.repeat ?? null,
-          e.isRewatching ? 1 : 0,
-          JSON.stringify(e.customLinks ?? []),
-          JSON.stringify(normalizeTags(e.tags)),
-          JSON.stringify(normalizeTags(e.customLists)),
-          JSON.stringify(e.media),
-          e.updatedAt ?? Date.now(),
-          e.addedAt ?? Date.now(),
-        ],
-      }));
+let schemaReady = false;
 
-      await db.batch(stmts, "write");
-    },
-    async deleteEntry(
-      userId: string,
-      type: MediaType,
-      mediaId: number,
-    ): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: "DELETE FROM library_entries WHERE user_id = ? AND media_type = ? AND media_id = ?",
-        args: [userId, type, mediaId],
-      });
-    },
-    async replaceLibrary(
-      userId: string,
-      entries: LibraryEntry[],
-      types: MediaType[],
-    ): Promise<void> {
-      const db = await ensureDbInitialized();
-      const deleteStmts = types.map((t) => ({
-        sql: "DELETE FROM library_entries WHERE user_id = ? AND media_type = ?",
-        args: [userId, t],
-      }));
-      await db.batch(deleteStmts, "write");
-      await this.upsertEntries(userId, entries);
-    },
-
-    async listNotes(userId: string): Promise<Note[]> {
-      const db = await ensureDbInitialized();
-      const res = await db.execute({
-        sql: "SELECT * FROM notes WHERE user_id = ?",
-        args: [userId],
-      });
-      return res.rows.map((r) => ({
-        animeId: Number(r["media_id"]),
-        mediaType: r["media_type"] as MediaType,
-        title: String(r["title"]),
-        body: String(r["body"] ?? ""),
-        tags: normalizeTags(JSON.parse(String(r["tags"] ?? "[]")) as string[]),
-        updatedAt: Number(r["updated_at"] ?? Date.now()),
-      }));
-    },
-    async saveNotes(userId: string, notes: Note[]): Promise<void> {
-      if (notes.length === 0) return;
-      const db = await ensureDbInitialized();
-      const stmts = notes.map((n) => ({
-        sql: `INSERT INTO notes (user_id, media_type, media_id, title, body, tags, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_id, media_type, media_id) DO UPDATE SET
-          title = excluded.title,
-          body = excluded.body,
-          tags = excluded.tags,
-          updated_at = excluded.updated_at`,
-        args: [
-          userId,
-          noteTypeOf(n),
-          n.animeId,
-          n.title,
-          n.body,
-          JSON.stringify(normalizeTags(n.tags)),
-          n.updatedAt ?? Date.now(),
-        ],
-      }));
-      await db.batch(stmts, "write");
-    },
-    async deleteNote(
-      userId: string,
-      type: MediaType,
-      mediaId: number,
-    ): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: "DELETE FROM notes WHERE user_id = ? AND media_type = ? AND media_id = ?",
-        args: [userId, type, mediaId],
-      });
-    },
-    async replaceNotes(
-      userId: string,
-      notes: Note[],
-      types: MediaType[],
-    ): Promise<void> {
-      const db = await ensureDbInitialized();
-      const deleteStmts = types.map((t) => ({
-        sql: "DELETE FROM notes WHERE user_id = ? AND media_type = ?",
-        args: [userId, t],
-      }));
-      await db.batch(deleteStmts, "write");
-      await this.saveNotes(userId, notes);
-    },
-    async clearLibraryAndNotes(userId: string): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.batch(
-        [
-          {
-            sql: "DELETE FROM library_entries WHERE user_id = ?",
-            args: [userId],
-          },
-          {
-            sql: "DELETE FROM notes WHERE user_id = ?",
-            args: [userId],
-          },
-        ],
-        "write",
-      );
-    },
-
-    async logImport(
-      userId: string,
-      entry: { source: string; mode: string; count: number },
-    ): Promise<void> {
-      const db = await ensureDbInitialized();
-      await db.execute({
-        sql: "INSERT INTO import_log (user_id, source, mode, count, created_at) VALUES (?, ?, ?, ?, ?)",
-        args: [userId, entry.source, entry.mode, entry.count, Date.now()],
-      });
-    },
-    async listImportLog(userId: string): Promise<ImportLogRow[]> {
-      const db = await ensureDbInitialized();
-      const res = await db.execute({
-        sql: "SELECT id, source, mode, count, created_at FROM import_log WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
-        args: [userId],
-      });
-      return res.rows.map((r) => ({
-        id: Number(r["id"]),
-        source: String(r["source"]),
-        mode: String(r["mode"]),
-        count: Number(r["count"]),
-        created_at: Number(r["created_at"]),
-      }));
-    },
-  };
+async function ensureSchema(db: D1Database) {
+  if (schemaReady) return;
+  for (const sql of SCHEMA) await db.prepare(sql).run();
+  try {
+    await db
+      .prepare(
+        "ALTER TABLE library_entries ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+      )
+      .run();
+  } catch {
+    /* column already exists */
+  }
+  try {
+    await db
+      .prepare(
+        "ALTER TABLE library_entries ADD COLUMN custom_lists TEXT NOT NULL DEFAULT '[]'",
+      )
+      .run();
+  } catch {
+    /* column already exists */
+  }
+  try {
+    await db
+      .prepare(
+        "ALTER TABLE library_entries ADD COLUMN is_rewatching INTEGER NOT NULL DEFAULT 0",
+      )
+      .run();
+  } catch {
+    /* column already exists */
+  }
+  try {
+    await db
+      .prepare(
+        "ALTER TABLE library_entries ADD COLUMN custom_links TEXT NOT NULL DEFAULT '[]'",
+      )
+      .run();
+  } catch {
+    /* column already exists */
+  }
+  try {
+    await db
+      .prepare(
+        "ALTER TABLE settings ADD COLUMN font TEXT NOT NULL DEFAULT 'default'",
+      )
+      .run();
+  } catch {
+    /* column already exists */
+  }
+  schemaReady = true;
 }
 
-let d1SchemaReady = false;
-async function ensureD1Schema(db: D1Database) {
-  if (d1SchemaReady) return;
-  const stmts = [
-    `CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS settings (
-      user_id TEXT PRIMARY KEY,
-      gemini_key TEXT,
-      model TEXT,
-      anilist_user TEXT,
-      spoiler_free INTEGER NOT NULL DEFAULT 1,
-      theme TEXT NOT NULL DEFAULT 'dark',
-      light_theme TEXT NOT NULL DEFAULT 'paper',
-      dark_theme TEXT NOT NULL DEFAULT 'umi',
-      font TEXT NOT NULL DEFAULT 'default',
-      media_mode TEXT NOT NULL DEFAULT 'ANIME',
-      tunnel_url TEXT,
-      stream_secret TEXT,
-      updated_at INTEGER
-    )`,
-    `CREATE TABLE IF NOT EXISTS library_entries (
-      user_id TEXT NOT NULL,
-      media_type TEXT NOT NULL,
-      media_id INTEGER NOT NULL,
-      status TEXT NOT NULL,
-      progress INTEGER NOT NULL DEFAULT 0,
-      score REAL,
-      favorite INTEGER NOT NULL DEFAULT 0,
-      started_at TEXT,
-      completed_at TEXT,
-      repeat_count INTEGER,
-      is_rewatching INTEGER NOT NULL DEFAULT 0,
-      custom_links TEXT NOT NULL DEFAULT '[]',
-      tags TEXT NOT NULL DEFAULT '[]',
-      custom_lists TEXT NOT NULL DEFAULT '[]',
-      media TEXT NOT NULL,
-      updated_at INTEGER NOT NULL,
-      added_at INTEGER NOT NULL,
-      PRIMARY KEY (user_id, media_type, media_id)
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_library_status ON library_entries (user_id, media_type, status)`,
-    `CREATE INDEX IF NOT EXISTS idx_library_updated ON library_entries (user_id, media_type, updated_at DESC)`,
-    `CREATE TABLE IF NOT EXISTS notes (
-      user_id TEXT NOT NULL,
-      media_type TEXT NOT NULL,
-      media_id INTEGER NOT NULL,
-      title TEXT NOT NULL,
-      body TEXT NOT NULL DEFAULT '',
-      tags TEXT NOT NULL DEFAULT '[]',
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (user_id, media_type, media_id)
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes (user_id, media_type, updated_at DESC)`,
-    `CREATE TABLE IF NOT EXISTS import_log (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL,
-      source TEXT NOT NULL,
-      mode TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS watch_progress (
-      slug TEXT NOT NULL,
-      season TEXT NOT NULL,
-      episode_file TEXT NOT NULL,
-      position_seconds REAL NOT NULL DEFAULT 0,
-      duration_seconds REAL NOT NULL DEFAULT 0,
-      completed INTEGER NOT NULL DEFAULT 0,
-      last_watched_at TEXT NOT NULL,
-      PRIMARY KEY (slug, season, episode_file)
-    )`,
-    `CREATE TABLE IF NOT EXISTS read_progress (
-      slug TEXT NOT NULL,
-      chapter_file TEXT NOT NULL,
-      page_number INTEGER NOT NULL DEFAULT 1,
-      total_pages INTEGER NOT NULL DEFAULT 1,
-      completed INTEGER NOT NULL DEFAULT 0,
-      last_read_at TEXT NOT NULL,
-      PRIMARY KEY (slug, chapter_file)
-    )`,
-    `CREATE TABLE IF NOT EXISTS local_media_links (
-      device_id TEXT NOT NULL DEFAULT 'default',
-      media_type TEXT NOT NULL,
-      media_id INTEGER NOT NULL,
-      folder_slug TEXT NOT NULL,
-      folder_name TEXT NOT NULL,
-      folder_path TEXT NOT NULL,
-      custom_title TEXT,
-      linked_at INTEGER NOT NULL,
-      PRIMARY KEY (media_type, media_id)
-    )`,
-    `CREATE TABLE IF NOT EXISTS metadata_cache (
-      cache_key TEXT PRIMARY KEY,
-      payload TEXT NOT NULL,
-      fetched_at TEXT NOT NULL
-    )`,
-  ];
-
-  for (const sql of stmts) {
-    try {
-      await db.prepare(sql).run();
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // Safe migrations
-  const migrations = [
-    "ALTER TABLE settings ADD COLUMN font TEXT NOT NULL DEFAULT 'default'",
-    "ALTER TABLE settings ADD COLUMN tunnel_url TEXT",
-    "ALTER TABLE settings ADD COLUMN stream_secret TEXT",
-    "ALTER TABLE library_entries ADD COLUMN is_rewatching INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE library_entries ADD COLUMN custom_links TEXT NOT NULL DEFAULT '[]'",
-    "ALTER TABLE local_media_links ADD COLUMN device_id TEXT DEFAULT 'default'",
-  ];
-  for (const m of migrations) {
-    try {
-      await db.prepare(m).run();
-    } catch {
-      /* column already exists */
-    }
-  }
-
-  d1SchemaReady = true;
-}
-
-function d1Repo(d1: D1Database): Repo {
-  const ready = () => ensureD1Schema(d1);
+function d1Repo(db: D1Database): Repo {
+  const ready = () => ensureSchema(db);
 
   return {
-    async userByEmail(email: string): Promise<StoredUser | null> {
+    async userByEmail(email) {
       await ready();
-      const row = await d1
-        .prepare("SELECT * FROM users WHERE email = ? LIMIT 1")
-        .bind(email)
-        .first<Record<string, unknown>>();
-      if (!row) return null;
-      return {
-        id: String(row["id"]),
-        email: String(row["email"]),
-        name: String(row["name"]),
-        password_hash: String(row["password_hash"]),
-        created_at: Number(row["created_at"]),
-      };
+      return db
+        .prepare("SELECT * FROM users WHERE email = ?")
+        .bind(email.toLowerCase())
+        .first<StoredUser>();
     },
-    async userById(id: string): Promise<StoredUser | null> {
+    async userById(id) {
       await ready();
-      const row = await d1
-        .prepare("SELECT * FROM users WHERE id = ? LIMIT 1")
+      return db
+        .prepare("SELECT * FROM users WHERE id = ?")
         .bind(id)
-        .first<Record<string, unknown>>();
-      if (!row) return null;
-      return {
-        id: String(row["id"]),
-        email: String(row["email"]),
-        name: String(row["name"]),
-        password_hash: String(row["password_hash"]),
-        created_at: Number(row["created_at"]),
-      };
+        .first<StoredUser>();
     },
-    async createUser(user: StoredUser): Promise<void> {
+    async createUser(user) {
       await ready();
-      await d1
+      await db
         .prepare(
           "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
         )
@@ -619,60 +294,40 @@ function d1Repo(d1: D1Database): Repo {
         )
         .run();
     },
-    async updateUserName(id: string, name: string): Promise<void> {
+    async updateUserName(id, name) {
       await ready();
-      await d1
+      await db
         .prepare("UPDATE users SET name = ? WHERE id = ?")
         .bind(name, id)
         .run();
     },
-    async updateUserPassword(id: string, hash: string): Promise<void> {
+    async updateUserPassword(id, hash) {
       await ready();
-      await d1
+      await db
         .prepare("UPDATE users SET password_hash = ? WHERE id = ?")
         .bind(hash, id)
         .run();
     },
 
-    async getSettings(userId: string): Promise<SettingsRow> {
+    async getSettings(userId) {
       await ready();
-      const row = await d1
-        .prepare("SELECT * FROM settings WHERE user_id = ? LIMIT 1")
+      const row = await db
+        .prepare("SELECT * FROM settings WHERE user_id = ?")
         .bind(userId)
-        .first<Record<string, unknown>>();
-      if (!row) return DEFAULT_SETTINGS_ROW;
-      return {
-        gemini_key: row["gemini_key"] ? String(row["gemini_key"]) : "",
-        model: row["model"] ? String(row["model"]) : DEFAULT_SETTINGS_ROW.model,
-        anilist_user: row["anilist_user"] ? String(row["anilist_user"]) : "",
-        spoiler_free:
-          row["spoiler_free"] !== null && row["spoiler_free"] !== undefined
-            ? Number(row["spoiler_free"])
-            : 1,
-        theme: row["theme"] ? String(row["theme"]) : "dark",
-        light_theme: row["light_theme"] ? String(row["light_theme"]) : "paper",
-        dark_theme: row["dark_theme"] ? String(row["dark_theme"]) : "umi",
-        font: row["font"] ? String(row["font"]) : "default",
-        media_mode: row["media_mode"] ? String(row["media_mode"]) : "ANIME",
-        tunnel_url: row["tunnel_url"] ? String(row["tunnel_url"]) : "",
-        stream_secret: row["stream_secret"] ? String(row["stream_secret"]) : "",
-      };
+        .first<SettingsRow>();
+      return { ...DEFAULT_SETTINGS_ROW, ...(row ?? {}) };
     },
-    async saveSettings(userId: string, row: SettingsRow): Promise<void> {
+    async saveSettings(userId, row) {
       await ready();
-      await d1
+      await db
         .prepare(
           `INSERT INTO settings (user_id, gemini_key, model, anilist_user, spoiler_free, theme, light_theme, dark_theme, font, media_mode, tunnel_url, stream_secret, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET
-             gemini_key = excluded.gemini_key,
-             model = excluded.model,
-             anilist_user = excluded.anilist_user,
-             spoiler_free = excluded.spoiler_free,
-             theme = excluded.theme,
-             light_theme = excluded.light_theme,
-             dark_theme = excluded.dark_theme,
-             font = excluded.font,
+             gemini_key = excluded.gemini_key, model = excluded.model,
+             anilist_user = excluded.anilist_user, spoiler_free = excluded.spoiler_free,
+             theme = excluded.theme, light_theme = excluded.light_theme,
+             dark_theme = excluded.dark_theme, font = excluded.font,
              media_mode = excluded.media_mode,
              tunnel_url = excluded.tunnel_url,
              stream_secret = excluded.stream_secret,
@@ -696,31 +351,27 @@ function d1Repo(d1: D1Database): Repo {
         .run();
     },
 
-    async listLibrary(userId: string): Promise<LibraryEntry[]> {
+    async listLibrary(userId) {
       await ready();
-      const res = await d1
+      const { results } = await db
         .prepare("SELECT * FROM library_entries WHERE user_id = ?")
         .bind(userId)
         .all<Record<string, unknown>>();
-      return (res.results || []).map((r) => ({
-        media: JSON.parse(String(r["media"])),
+      return results.map((r) => ({
+        media: JSON.parse(String(r["media"])) as LibraryEntry["media"],
         status: r["status"] as LibraryEntry["status"],
         progress: Number(r["progress"] ?? 0),
-        score:
-          r["score"] !== null && r["score"] !== undefined
-            ? Number(r["score"])
-            : null,
-        favorite: Number(r["favorite"]) === 1,
-        startedAt: r["started_at"] ? String(r["started_at"]) : null,
-        completedAt: r["completed_at"] ? String(r["completed_at"]) : null,
-        repeat:
-          r["repeat_count"] !== null && r["repeat_count"] !== undefined
-            ? Number(r["repeat_count"])
-            : null,
+        score: r["score"] === null ? null : Number(r["score"]),
+        favorite: Number(r["favorite"] ?? 0) === 1,
+        startedAt: (r["started_at"] as string | null) ?? null,
+        completedAt: (r["completed_at"] as string | null) ?? null,
+        repeat: r["repeat_count"] === null ? null : Number(r["repeat_count"]),
         isRewatching: Number(r["is_rewatching"] ?? 0) === 1,
         customLinks: (() => {
           try {
-            return JSON.parse(String(r["custom_links"] ?? "[]")) as CustomLink[];
+            return JSON.parse(
+              String(r["custom_links"] ?? "[]"),
+            ) as CustomLink[];
           } catch {
             return [];
           }
@@ -733,31 +384,20 @@ function d1Repo(d1: D1Database): Repo {
         addedAt: Number(r["added_at"] ?? Date.now()),
       }));
     },
-    async upsertEntries(
-      userId: string,
-      entries: LibraryEntry[],
-    ): Promise<void> {
-      if (entries.length === 0) return;
+    async upsertEntries(userId, entries) {
       await ready();
-      const stmts = entries.map((e) =>
-        d1
+      for (const e of entries) {
+        await db
           .prepare(
             `INSERT INTO library_entries (user_id, media_type, media_id, status, progress, score, favorite, started_at, completed_at, repeat_count, is_rewatching, custom_links, tags, custom_lists, media, updated_at, added_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(user_id, media_type, media_id) DO UPDATE SET
-               status = excluded.status,
-               progress = excluded.progress,
-               score = excluded.score,
-               favorite = excluded.favorite,
-               started_at = excluded.started_at,
-               completed_at = excluded.completed_at,
-               repeat_count = excluded.repeat_count,
-               is_rewatching = excluded.is_rewatching,
-               custom_links = excluded.custom_links,
-               tags = excluded.tags,
-               custom_lists = excluded.custom_lists,
-               media = excluded.media,
-               updated_at = excluded.updated_at`,
+               status = excluded.status, progress = excluded.progress, score = excluded.score,
+               favorite = excluded.favorite, started_at = excluded.started_at,
+               completed_at = excluded.completed_at, repeat_count = excluded.repeat_count,
+               is_rewatching = excluded.is_rewatching, custom_links = excluded.custom_links,
+               tags = excluded.tags, custom_lists = excluded.custom_lists,
+               media = excluded.media, updated_at = excluded.updated_at`,
           )
           .bind(
             userId,
@@ -777,69 +417,69 @@ function d1Repo(d1: D1Database): Repo {
             JSON.stringify(e.media),
             e.updatedAt ?? Date.now(),
             e.addedAt ?? Date.now(),
-          ),
-      );
-      await d1.batch(stmts);
+          )
+          .run();
+      }
     },
-    async deleteEntry(
-      userId: string,
-      type: MediaType,
-      mediaId: number,
-    ): Promise<void> {
+    async deleteEntry(userId, type, mediaId) {
       await ready();
-      await d1
+      await db
         .prepare(
           "DELETE FROM library_entries WHERE user_id = ? AND media_type = ? AND media_id = ?",
         )
         .bind(userId, type, mediaId)
         .run();
     },
-    async replaceLibrary(
-      userId: string,
-      entries: LibraryEntry[],
-      types: MediaType[],
-    ): Promise<void> {
+    async deleteEntries(userId, entries) {
+      if (!entries.length) return;
       await ready();
-      const deleteStmts = types.map((t) =>
-        d1
+      for (const e of entries) {
+        await db
+          .prepare(
+            "DELETE FROM library_entries WHERE user_id = ? AND media_type = ? AND media_id = ?",
+          )
+          .bind(userId, e.mediaType, e.mediaId)
+          .run();
+      }
+    },
+    async replaceLibrary(userId, entries, types) {
+      await ready();
+      for (const t of types) {
+        await db
           .prepare(
             "DELETE FROM library_entries WHERE user_id = ? AND media_type = ?",
           )
-          .bind(userId, t),
-      );
-      await d1.batch(deleteStmts);
+          .bind(userId, t)
+          .run();
+      }
       await this.upsertEntries(userId, entries);
     },
 
-    async listNotes(userId: string): Promise<Note[]> {
+    async listNotes(userId) {
       await ready();
-      const res = await d1
+      const { results } = await db
         .prepare("SELECT * FROM notes WHERE user_id = ?")
         .bind(userId)
         .all<Record<string, unknown>>();
-      return (res.results || []).map((r) => ({
-        id: Number(r["id"]),
+      return results.map((r) => ({
         animeId: Number(r["media_id"]),
-        mediaType: r["media_type"] === "MANGA" ? "MANGA" : "ANIME",
-        title: String(r["title"] ?? ""),
+        mediaType: r["media_type"] as MediaType,
+        title: String(r["title"]),
         body: String(r["body"] ?? ""),
         tags: normalizeTags(JSON.parse(String(r["tags"] ?? "[]")) as string[]),
         updatedAt: Number(r["updated_at"] ?? Date.now()),
       }));
     },
-    async saveNotes(userId: string, notes: Note[]): Promise<void> {
-      if (notes.length === 0) return;
+    async saveNotes(userId, notes) {
       await ready();
-      const stmts = notes.map((n) =>
-        d1
+      for (const n of notes) {
+        await db
           .prepare(
             `INSERT INTO notes (user_id, media_type, media_id, title, body, tags, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(user_id, media_type, media_id) DO UPDATE SET
-               title = excluded.title,
-               body = excluded.body,
-               tags = excluded.tags,
-               updated_at = excluded.updated_at`,
+               title = excluded.title, body = excluded.body,
+               tags = excluded.tags, updated_at = excluded.updated_at`,
           )
           .bind(
             userId,
@@ -849,103 +489,371 @@ function d1Repo(d1: D1Database): Repo {
             n.body,
             JSON.stringify(normalizeTags(n.tags)),
             n.updatedAt ?? Date.now(),
-          ),
-      );
-      await d1.batch(stmts);
+          )
+          .run();
+      }
     },
-    async deleteNote(
-      userId: string,
-      type: MediaType,
-      mediaId: number,
-    ): Promise<void> {
+    async deleteNote(userId, type, mediaId) {
       await ready();
-      await d1
+      await db
         .prepare(
           "DELETE FROM notes WHERE user_id = ? AND media_type = ? AND media_id = ?",
         )
         .bind(userId, type, mediaId)
         .run();
     },
-    async replaceNotes(
-      userId: string,
-      notes: Note[],
-      types: MediaType[],
-    ): Promise<void> {
+    async replaceNotes(userId, notes, types) {
       await ready();
-      const deleteStmts = types.map((t) =>
-        d1
+      for (const t of types) {
+        await db
           .prepare("DELETE FROM notes WHERE user_id = ? AND media_type = ?")
-          .bind(userId, t),
-      );
-      await d1.batch(deleteStmts);
+          .bind(userId, t)
+          .run();
+      }
       await this.saveNotes(userId, notes);
     },
-    async clearLibraryAndNotes(userId: string): Promise<void> {
+    async clearLibraryAndNotes(userId) {
       await ready();
-      await d1
+      await db
         .prepare("DELETE FROM library_entries WHERE user_id = ?")
         .bind(userId)
         .run();
-      await d1
+      await db
         .prepare("DELETE FROM notes WHERE user_id = ?")
         .bind(userId)
         .run();
     },
 
-    async logImport(
-      userId: string,
-      entry: { source: string; mode: string; count: number },
-    ): Promise<void> {
+    async logImport(userId, entry) {
       await ready();
-      await d1
+      await db
         .prepare(
           "INSERT INTO import_log (user_id, source, mode, count, created_at) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(userId, entry.source, entry.mode, entry.count, Date.now())
         .run();
     },
-    async listImportLog(userId: string): Promise<ImportLogRow[]> {
+    async listImportLog(userId) {
       await ready();
-      const res = await d1
+      const { results } = await db
         .prepare(
           "SELECT id, source, mode, count, created_at FROM import_log WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
         )
         .bind(userId)
+        .all<ImportLogRow>();
+      return results;
+    },
+
+    async getUserProfile(userId) {
+      await ready();
+      const row = await db
+        .prepare("SELECT profile_data FROM user_profiles WHERE user_id = ?")
+        .bind(userId)
+        .first<{ profile_data: string }>();
+      if (!row?.profile_data) return null;
+      try {
+        return JSON.parse(row.profile_data) as UserProfile;
+      } catch {
+        return null;
+      }
+    },
+    async saveUserProfile(userId, profile) {
+      await ready();
+      await db
+        .prepare(
+          `INSERT INTO user_profiles (user_id, profile_data, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             profile_data = excluded.profile_data,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, JSON.stringify(profile), profile.updatedAt || Date.now())
+        .run();
+    },
+
+    async listCommunities(userId) {
+      await ready();
+      const rows = await db
+        .prepare("SELECT * FROM communities WHERE user_id = ?")
+        .bind(userId)
         .all<Record<string, unknown>>();
-      return (res.results || []).map((r) => ({
-        id: Number(r["id"]),
-        source: String(r["source"]),
-        mode: String(r["mode"]),
-        count: Number(r["count"]),
-        created_at: Number(r["created_at"]),
+      return (rows.results ?? []).map((r) => ({
+        id: String(r["id"]),
+        platform: String(r["platform"]) as "reddit" | "x" | "custom",
+        name: String(r["name"]),
+        handle: String(r["handle"]),
+        url: String(r["url"]),
+        category: String(r["category"]) as CommunityCategory,
+        description: r["description"] ? String(r["description"]) : undefined,
+        mediaId: r["media_id"] ? Number(r["media_id"]) : undefined,
+        mediaType: r["media_type"]
+          ? (String(r["media_type"]) as "ANIME" | "MANGA")
+          : undefined,
+        mediaTitle: r["media_title"] ? String(r["media_title"]) : undefined,
+        mediaCover: r["media_cover"] ? String(r["media_cover"]) : undefined,
+        isDefault: Boolean(r["is_default"]),
+        pinned: Boolean(r["pinned"]),
+        createdAt: Number(r["created_at"]) || Date.now(),
       }));
+    },
+    async upsertCommunities(userId, communities) {
+      if (!communities.length) return;
+      await ready();
+      const stmts = communities.map((c) =>
+        db
+          .prepare(
+            `INSERT INTO communities (user_id, id, platform, name, handle, url, category, description, media_id, media_type, media_title, media_cover, is_default, pinned, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, id) DO UPDATE SET
+               platform = excluded.platform, name = excluded.name, handle = excluded.handle, url = excluded.url,
+               category = excluded.category, description = excluded.description, media_id = excluded.media_id,
+               media_type = excluded.media_type, media_title = excluded.media_title, media_cover = excluded.media_cover,
+               is_default = excluded.is_default, pinned = excluded.pinned`,
+          )
+          .bind(
+            userId,
+            c.id,
+            c.platform,
+            c.name,
+            c.handle,
+            c.url,
+            c.category,
+            c.description ?? null,
+            c.mediaId ?? null,
+            c.mediaType ?? null,
+            c.mediaTitle ?? null,
+            c.mediaCover ?? null,
+            c.isDefault ? 1 : 0,
+            c.pinned ? 1 : 0,
+            c.createdAt || Date.now(),
+          ),
+      );
+      await db.batch(stmts);
+    },
+    async deleteCommunity(userId, id) {
+      await ready();
+      await db
+        .prepare("DELETE FROM communities WHERE user_id = ? AND id = ?")
+        .bind(userId, id)
+        .run();
     },
   };
 }
 
-export function getD1Database(): D1Database | null {
-  try {
-    const fromRuntime = (globalThis as unknown as { __getD1?: () => D1Database | null }).__getD1?.();
-    if (fromRuntime) return fromRuntime;
-  } catch {
-    /* ignore */
-  }
-  const g = globalThis as unknown as {
-    __D1_DB__?: D1Database;
-    __CF_ENV__?: { DB?: D1Database };
-    DB?: D1Database;
+/* ===================== local fallback (no D1 binding) ==================== */
+
+type LocalShape = {
+  users: StoredUser[];
+  settings: Record<string, SettingsRow>;
+  library: Record<string, LibraryEntry[]>;
+  notes: Record<string, Note[]>;
+  log: Record<string, ImportLogRow[]>;
+  profiles: Record<string, UserProfile | null>;
+  communities?: Record<string, CommunityItem[]>;
+};
+
+const LOCAL_FILE = ".data/koka-dev-db.json";
+let localState: LocalShape | null = null;
+
+async function loadLocal(): Promise<LocalShape> {
+  if (localState) return localState;
+  localState = {
+    users: [],
+    settings: {},
+    library: {},
+    notes: {},
+    log: {},
+    profiles: {},
+    communities: {},
   };
-  return g.__D1_DB__ || g.__CF_ENV__?.DB || g.DB || null;
+  try {
+    const fs = await import("node:fs/promises");
+    const raw = await fs.readFile(LOCAL_FILE, "utf8");
+    localState = { ...localState, ...(JSON.parse(raw) as LocalShape) };
+  } catch {
+    /* first run, or no filesystem — memory only */
+  }
+  return localState;
 }
 
-export function usingD1(): boolean {
-  return getD1Database() !== null;
+async function persistLocal() {
+  if (!localState) return;
+  try {
+    const fs = await import("node:fs/promises");
+    await fs.mkdir(".data", { recursive: true });
+    await fs.writeFile(LOCAL_FILE, JSON.stringify(localState), "utf8");
+  } catch {
+    /* memory only */
+  }
+}
+
+function localRepo(): Repo {
+  const key = (t: MediaType, id: number) => `${t}:${id}`;
+  return {
+    async userByEmail(email) {
+      const s = await loadLocal();
+      return s.users.find((u) => u.email === email.toLowerCase()) ?? null;
+    },
+    async userById(id) {
+      const s = await loadLocal();
+      return s.users.find((u) => u.id === id) ?? null;
+    },
+    async createUser(user) {
+      const s = await loadLocal();
+      s.users.push(user);
+      await persistLocal();
+    },
+    async updateUserName(id, name) {
+      const s = await loadLocal();
+      const u = s.users.find((x) => x.id === id);
+      if (u) u.name = name;
+      await persistLocal();
+    },
+    async updateUserPassword(id, hash) {
+      const s = await loadLocal();
+      const u = s.users.find((x) => x.id === id);
+      if (u) u.password_hash = hash;
+      await persistLocal();
+    },
+
+    async getSettings(userId) {
+      const s = await loadLocal();
+      return { ...DEFAULT_SETTINGS_ROW, ...(s.settings[userId] ?? {}) };
+    },
+    async saveSettings(userId, row) {
+      const s = await loadLocal();
+      s.settings[userId] = row;
+      await persistLocal();
+    },
+
+    async listLibrary(userId) {
+      const s = await loadLocal();
+      return s.library[userId] ?? [];
+    },
+    async upsertEntries(userId, entries) {
+      const s = await loadLocal();
+      const map = new Map(
+        (s.library[userId] ?? []).map((e) => [key(typeOf(e), e.media.id), e]),
+      );
+      for (const e of entries) map.set(key(typeOf(e), e.media.id), e);
+      s.library[userId] = [...map.values()];
+      await persistLocal();
+    },
+    async deleteEntry(userId, type, mediaId) {
+      const s = await loadLocal();
+      s.library[userId] = (s.library[userId] ?? []).filter(
+        (e) => !(e.media.id === mediaId && typeOf(e) === type),
+      );
+      await persistLocal();
+    },
+    async deleteEntries(userId, entries) {
+      if (!entries.length) return;
+      const s = await loadLocal();
+      const set = new Set(entries.map((e) => `${e.mediaType}:${e.mediaId}`));
+      s.library[userId] = (s.library[userId] ?? []).filter(
+        (e) => !set.has(`${typeOf(e)}:${e.media.id}`),
+      );
+      await persistLocal();
+    },
+    async replaceLibrary(userId, entries, types) {
+      const s = await loadLocal();
+      s.library[userId] = [
+        ...(s.library[userId] ?? []).filter((e) => !types.includes(typeOf(e))),
+        ...entries,
+      ];
+      await persistLocal();
+    },
+
+    async listNotes(userId) {
+      const s = await loadLocal();
+      return s.notes[userId] ?? [];
+    },
+    async saveNotes(userId, notes) {
+      const s = await loadLocal();
+      const map = new Map(
+        (s.notes[userId] ?? []).map((n) => [key(noteTypeOf(n), n.animeId), n]),
+      );
+      for (const n of notes) map.set(key(noteTypeOf(n), n.animeId), n);
+      s.notes[userId] = [...map.values()];
+      await persistLocal();
+    },
+    async deleteNote(userId, type, mediaId) {
+      const s = await loadLocal();
+      s.notes[userId] = (s.notes[userId] ?? []).filter(
+        (n) => !(n.animeId === mediaId && noteTypeOf(n) === type),
+      );
+      await persistLocal();
+    },
+    async replaceNotes(userId, notes, types) {
+      const s = await loadLocal();
+      s.notes[userId] = [
+        ...(s.notes[userId] ?? []).filter(
+          (n) => !types.includes(noteTypeOf(n)),
+        ),
+        ...notes,
+      ];
+      await persistLocal();
+    },
+    async clearLibraryAndNotes(userId) {
+      const s = await loadLocal();
+      s.library[userId] = [];
+      s.notes[userId] = [];
+      await persistLocal();
+    },
+
+    async logImport(userId, entry) {
+      const s = await loadLocal();
+      const list = s.log[userId] ?? [];
+      list.unshift({ id: Date.now(), created_at: Date.now(), ...entry });
+      s.log[userId] = list.slice(0, 20);
+      await persistLocal();
+    },
+    async listImportLog(userId) {
+      const s = await loadLocal();
+      return s.log[userId] ?? [];
+    },
+
+    async getUserProfile(userId) {
+      const s = await loadLocal();
+      return s.profiles?.[userId] ?? null;
+    },
+    async saveUserProfile(userId, profile) {
+      const s = await loadLocal();
+      if (!s.profiles) s.profiles = {};
+      s.profiles[userId] = profile;
+      await persistLocal();
+    },
+
+    async listCommunities(userId) {
+      const s = await loadLocal();
+      return s.communities?.[userId] ?? [];
+    },
+    async upsertCommunities(userId, communities) {
+      const s = await loadLocal();
+      if (!s.communities) s.communities = {};
+      const map = new Map(
+        (s.communities[userId] ?? []).map((c) => [c.id, c]),
+      );
+      for (const c of communities) map.set(c.id, c);
+      s.communities[userId] = [...map.values()];
+      await persistLocal();
+    },
+    async deleteCommunity(userId, id) {
+      const s = await loadLocal();
+      if (!s.communities) s.communities = {};
+      s.communities[userId] = (s.communities[userId] ?? []).filter(
+        (c) => c.id !== id,
+      );
+      await persistLocal();
+    },
+  };
 }
 
 export function getRepo(): Repo {
-  const d1 = getD1Database();
-  if (d1) {
-    return d1Repo(d1);
-  }
-  return sqliteRepo();
+  const db = getD1();
+  return db ? d1Repo(db) : localRepo();
+}
+
+export function usingD1(): boolean {
+  return getD1() !== null;
 }

@@ -1,17 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Plus, Check, SlidersHorizontal } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Plus, Check } from "lucide-react";
 import { AnimeCard, GridSkeleton } from "@/components/AnimeCard";
 import { PageHeader } from "@/components/AppShell";
 import { AiPanel } from "@/components/AiPanel";
+import { PickForMePanel } from "@/components/PickForMePanel";
 import {
   currentSeason,
   fetchDiscover,
   nextSeason,
   prevSeason,
 } from "@/lib/anilist";
-import { useLibrary, useMediaMode } from "@/lib/store";
+import { useLibrary, useMediaMode, useUserProfile } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -80,8 +81,53 @@ function SeasonsPage() {
   const [season, setSeason] = useState(now.season);
   const [year, setYear] = useState(now.year);
   const [genre, setGenre] = useState<string>("ALL");
+  const [format, setFormat] = useState<string>("ALL");
+  const [status, setStatus] = useState<string>("ALL");
+  const [minScore, setMinScore] = useState<number>(0);
   const [sort, setSort] = useState<DiscoverSort>("POPULARITY_DESC");
   const { library, upsert } = useLibrary();
+  const { profile: userProfile } = useUserProfile();
+
+  const tasteContext = useMemo(() => {
+    const favoriteTitles: string[] = [];
+    if (userProfile?.favorites?.anime?.length) {
+      favoriteTitles.push(...userProfile.favorites.anime.map((a) => a.title));
+    }
+    const highRated = library
+      .filter((e) => (e.score ?? 0) >= 8 || e.favorite)
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, 15)
+      .map((e) => `${e.media.title}${e.score ? ` (${e.score}/10)` : ""}`);
+
+    const genreCounts: Record<string, number> = {};
+    library.forEach((e) =>
+      e.media.genres?.forEach((g) => {
+        if (g && typeof g === "string" && g !== "undefined") {
+          genreCounts[g] = (genreCounts[g] ?? 0) + 1;
+        }
+      }),
+    );
+    if (userProfile?.animeStats?.genres?.length) {
+      userProfile.animeStats.genres.slice(0, 5).forEach((g) => {
+        const name = g.label;
+        if (name && typeof name === "string" && name !== "undefined") {
+          genreCounts[name] = (genreCounts[name] ?? 0) + g.count;
+        }
+      });
+    }
+    const topGenres = Object.entries(genreCounts)
+      .filter(([g]) => g && g !== "undefined" && g !== "null")
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([g]) => g);
+
+    return {
+      name: userProfile?.name ?? "User",
+      favorites: Array.from(new Set([...favoriteTitles, ...highRated])).slice(0, 15),
+      topGenres,
+      completedCount: library.filter((e) => e.status === "COMPLETED").length,
+    };
+  }, [userProfile, library]);
 
   const isManga = mode === "MANGA";
   const isSeasonalActive = !isManga && browseMode === "seasonal";
@@ -95,6 +141,9 @@ function SeasonsPage() {
       isSeasonalActive ? season : null,
       isSeasonalActive ? year : null,
       genre,
+      format,
+      status,
+      minScore,
       sort,
     ],
     queryFn: () =>
@@ -104,6 +153,9 @@ function SeasonsPage() {
         seasonYear: isSeasonalActive ? year : null,
         sort,
         genre: genre !== "ALL" ? genre : null,
+        format: format !== "ALL" ? format : null,
+        status: status !== "ALL" ? status : null,
+        minScore: minScore > 0 ? minScore : undefined,
         isAdult: isAdultSelected,
       }),
     staleTime: 1000 * 60 * 30,
@@ -127,31 +179,45 @@ function SeasonsPage() {
                 }.`
         }
         action={
-          !isManga && isSeasonalActive ? (
-            <div className="flex gap-1.5">
+          !isManga ? (
+            isSeasonalActive ? (
+              <div className="flex gap-1.5 shrink-0">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const p = prevSeason(season, year);
+                    setSeason(p.season);
+                    setYear(p.year);
+                  }}
+                >
+                  Previous
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const n = nextSeason(season, year);
+                    setSeason(n.season);
+                    setYear(n.year);
+                  }}
+                >
+                  Next
+                </Button>
+              </div>
+            ) : (
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  const p = prevSeason(season, year);
-                  setSeason(p.season as string);
-                  setYear(p.year);
+                  setBrowseMode("seasonal");
+                  if (genre === "Adult (18+)") setGenre("ALL");
                 }}
+                className="gap-1.5 shrink-0"
               >
-                Previous
+                Season Charts
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const n = nextSeason(season, year);
-                  setSeason(n.season as string);
-                  setYear(n.year);
-                }}
-              >
-                Next
-              </Button>
-            </div>
+            )
           ) : undefined
         }
       />
@@ -169,7 +235,7 @@ function SeasonsPage() {
                   if (genre === "Adult (18+)") setGenre("ALL");
                 }}
                 className={cn(
-                  "rounded-md px-3 py-1 transition-colors",
+                  "pill-pressable rounded-md px-3 py-1 transition-all duration-150 active:scale-95",
                   browseMode === "seasonal"
                     ? "bg-primary text-primary-foreground font-medium"
                     : "text-muted-foreground hover:text-foreground",
@@ -181,7 +247,7 @@ function SeasonsPage() {
                 type="button"
                 onClick={() => setBrowseMode("category")}
                 className={cn(
-                  "rounded-md px-3 py-1 transition-colors",
+                  "pill-pressable rounded-md px-3 py-1 transition-all duration-150 active:scale-95",
                   browseMode === "category"
                     ? "bg-primary text-primary-foreground font-medium"
                     : "text-muted-foreground hover:text-foreground",
@@ -192,13 +258,60 @@ function SeasonsPage() {
             </div>
           ) : null}
 
-          {/* Sort selector */}
-          <div className="flex items-center gap-1.5 ml-auto text-xs">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+          {/* Filters & Sort selectors */}
+          <div className="flex flex-wrap items-center gap-1.5 ml-auto text-xs">
+            <select
+              value={format}
+              onChange={(e) => setFormat(e.target.value)}
+              className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-foreground"
+            >
+              <option value="ALL">Format: All</option>
+              {mode !== "MANGA" ? (
+                <>
+                  <option value="TV">TV</option>
+                  <option value="TV_SHORT">TV Short</option>
+                  <option value="MOVIE">Movie</option>
+                  <option value="SPECIAL">Special</option>
+                  <option value="OVA">OVA</option>
+                  <option value="ONA">ONA</option>
+                </>
+              ) : (
+                <>
+                  <option value="MANGA">Manga</option>
+                  <option value="NOVEL">Light Novel</option>
+                  <option value="ONE_SHOT">One Shot</option>
+                </>
+              )}
+            </select>
+
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-foreground"
+            >
+              <option value="ALL">Status: All</option>
+              <option value="RELEASING">Releasing</option>
+              <option value="FINISHED">Finished</option>
+              <option value="NOT_YET_RELEASED">Upcoming</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+
+            <select
+              value={minScore}
+              onChange={(e) => setMinScore(Number(e.target.value))}
+              className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-foreground"
+            >
+              <option value={0}>Rating: Any</option>
+              <option value={70}>70%+ (Good)</option>
+              <option value={75}>75%+ (Great)</option>
+              <option value={80}>80%+ (High)</option>
+              <option value={85}>85%+ (Masterpiece)</option>
+            </select>
+
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as DiscoverSort)}
-              className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground"
+              className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-foreground"
             >
               {DISCOVER_SORTS.map((s) => (
                 <option key={s.value} value={s.value}>
@@ -212,7 +325,7 @@ function SeasonsPage() {
         {/* Seasonal controls (if seasonal mode is active) */}
         {isSeasonalActive ? (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none no-scrollbar">
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
               {SEASONS.map((s) => (
                 <button
                   key={s}
@@ -231,7 +344,7 @@ function SeasonsPage() {
             <select
               value={year}
               onChange={(e) => setYear(Number(e.target.value))}
-              className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+              className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs"
             >
               {Array.from({ length: 14 }, (_, i) => now.year + 2 - i).map(
                 (y) => (
@@ -245,7 +358,7 @@ function SeasonsPage() {
         ) : null}
 
         {/* Category / Genre Pills (with Adult 18+ placed at the very last) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none no-scrollbar text-xs">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
           <span className="shrink-0 font-medium text-foreground text-[11px]">
             Category:
           </span>
@@ -327,7 +440,18 @@ function SeasonsPage() {
       ) : null}
 
       {data && data.length > 0 ? (
-        <div className="mt-8">
+        <div className="mt-8 space-y-4">
+          {!isManga ? (
+            <PickForMePanel
+              tasteContext={tasteContext}
+              currentSeasonData={
+                isSeasonalActive && season === now.season && year === now.year
+                  ? data
+                  : undefined
+              }
+            />
+          ) : null}
+
           <AiPanel
             title={
               isManga
@@ -336,7 +460,7 @@ function SeasonsPage() {
                   ? `${season.toLowerCase()} ${year} season briefing`
                   : `${genre === "ALL" ? "Discover" : genre} briefing`
             }
-            description="Spoiler-free overview of standout titles worth checking out."
+            description="Spoiler-free overview of standout titles worth checking out, matched to your taste."
             label="Brief me"
             prompt={() =>
               `Write a calm, spoiler-free markdown briefing for this curated list of ${
@@ -345,7 +469,10 @@ function SeasonsPage() {
                 DISCOVER_SORTS.find(
                   (s) => s.value === sort,
                 )?.label.toLowerCase() ?? "popularity"
-              }). Highlight standout premises, tone, art style, and what kind of audience each is for. No character spoilers or twists.\n\nTitles: ${data
+              }).
+User's Preferred Genres: ${tasteContext.topGenres.join(", ") || "Diverse genres"}.
+User's Top Favorites: ${tasteContext.favorites.slice(0, 5).join(", ") || "None specified"}.
+Highlight standout premises, tone, art style, and what kind of audience each is for, noting titles that align with the user's taste. No character spoilers or twists.\n\nTitles: ${data
                 .slice(0, 25)
                 .map((m) => m.title)
                 .join(", ")}`

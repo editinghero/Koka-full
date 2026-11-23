@@ -406,6 +406,32 @@ export function VideoPlayer({
           e.preventDefault();
           seekRelative(10);
           break;
+        case "ArrowUp":
+          e.preventDefault();
+          setVolume((v) => {
+            const next = Math.min(1, Math.round((v + 0.1) * 10) / 10);
+            if (videoRef.current) {
+              videoRef.current.volume = next;
+              videoRef.current.muted = false;
+            }
+            setIsMuted(false);
+            return next;
+          });
+          break;
+        case "ArrowDown":
+          e.preventDefault();
+          setVolume((v) => {
+            const next = Math.max(0, Math.round((v - 0.1) * 10) / 10);
+            if (videoRef.current) {
+              videoRef.current.volume = next;
+              if (next === 0) {
+                videoRef.current.muted = true;
+                setIsMuted(true);
+              }
+            }
+            return next;
+          });
+          break;
         case "f":
           e.preventDefault();
           toggleFullscreen();

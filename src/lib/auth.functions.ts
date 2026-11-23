@@ -21,7 +21,9 @@ export const getAuthConfig = createServerFn({ method: "GET" }).handler(
 );
 
 export const signUp = createServerFn({ method: "POST" })
-  .validator((data: { email: string; name: string; password: string }) => data)
+  .inputValidator(
+    (data: { email: string; name: string; password: string }) => data,
+  )
   .handler(async ({ data }) => {
     const { signupsAllowed } = await import("@/server/runtime.server");
     if (!signupsAllowed())
@@ -56,16 +58,25 @@ export const signUp = createServerFn({ method: "POST" })
   });
 
 export const signIn = createServerFn({ method: "POST" })
-  .validator((data: { email: string; password: string }) => data)
+  .inputValidator((data: { email: string; password: string }) => data)
   .handler(async ({ data }) => {
+    const { getClientIp } = await import("@/server/runtime.server");
+    const { checkLoginRateLimit, recordFailedLogin, resetLoginRateLimit } =
+      await import("@/server/rate-limit.server");
     const { getRepo } = await import("@/server/repo.server");
     const { verifyPassword } = await import("@/server/crypto.server");
     const { startSession } = await import("@/server/session.server");
 
+    const ip = getClientIp();
+    await checkLoginRateLimit(ip);
+
     const user = await getRepo().userByEmail(data.email.trim().toLowerCase());
     if (!user || !(await verifyPassword(data.password, user.password_hash))) {
+      await recordFailedLogin(ip);
       throw new Error("Wrong email or password.");
     }
+
+    await resetLoginRateLimit(ip);
     await startSession(user.id);
     return {
       id: user.id,
@@ -81,7 +92,7 @@ export const signOut = createServerFn({ method: "POST" }).handler(async () => {
 });
 
 export const updateProfileName = createServerFn({ method: "POST" })
-  .validator((data: { name: string }) => data)
+  .inputValidator((data: { name: string }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -93,7 +104,7 @@ export const updateProfileName = createServerFn({ method: "POST" })
   });
 
 export const changePassword = createServerFn({ method: "POST" })
-  .validator((data: { current: string; next: string }) => data)
+  .inputValidator((data: { current: string; next: string }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");

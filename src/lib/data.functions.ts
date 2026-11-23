@@ -1,5 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { LibraryEntry, MediaType, Note, Settings } from "./types";
+import type {
+  FontOption,
+  LibraryEntry,
+  MediaType,
+  Note,
+  Settings,
+  UserProfile,
+} from "./types";
+import type { CommunityItem } from "./community-utils";
 
 export type Bootstrap = {
   user: { id: string; email: string; name: string } | null;
@@ -7,6 +15,8 @@ export type Bootstrap = {
   mode: MediaType;
   library: LibraryEntry[];
   notes: Note[];
+  userProfile?: UserProfile | null;
+  communities?: CommunityItem[];
 };
 
 /** Everything the client needs after sign-in, in one round trip. */
@@ -21,60 +31,165 @@ export const getBootstrap = createServerFn({ method: "GET" }).handler(
         mode: "ANIME",
         library: [],
         notes: [],
+        userProfile: null,
+        communities: [],
       };
     }
     const { getRepo } = await import("@/server/repo.server");
     const { decryptValue } = await import("@/server/crypto.server");
     const repo = getRepo();
-    const [row, library, notes] = await Promise.all([
+    const [row, library, notes, userProfile, communities] = await Promise.all([
       repo.getSettings(user.id),
       repo.listLibrary(user.id),
       repo.listNotes(user.id),
+      repo.getUserProfile(user.id),
+      repo.listCommunities(user.id),
     ]);
     return {
       user,
       settings: {
-        geminiKey: await decryptValue(row.gemini_key),
+        geminiKey: row.gemini_key ? "••••••••" : "",
         model: row.model,
         anilistUser: row.anilist_user,
         spoilerFree: row.spoiler_free === 1,
         theme: row.theme === "light" ? "light" : "dark",
         lightTheme: row.light_theme,
         darkTheme: row.dark_theme,
-        tunnelUrl: row.tunnel_url ?? "",
-        streamSecret: row.stream_secret ?? "",
+        font: (row.font as FontOption) || "default",
       },
       mode: row.media_mode === "MANGA" ? "MANGA" : "ANIME",
       library,
       notes,
+      userProfile,
+      communities,
     };
   },
 );
 
 export const saveSettings = createServerFn({ method: "POST" })
-  .validator((data: { settings: Settings; mode: MediaType }) => data)
+  .inputValidator((data: { settings: Settings; mode: MediaType }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
     const { encryptValue } = await import("@/server/crypto.server");
     const user = await requireUser();
-    await getRepo().saveSettings(user.id, {
-      gemini_key: await encryptValue(data.settings.geminiKey ?? ""),
+    const repo = getRepo();
+    const existing = await repo.getSettings(user.id);
+    let keyToSave = existing.gemini_key;
+    const incomingKey = data.settings.geminiKey?.trim();
+    if (incomingKey && incomingKey !== "••••••••") {
+      keyToSave = await encryptValue(incomingKey);
+    } else if (incomingKey === "") {
+      keyToSave = "";
+    }
+
+    await repo.saveSettings(user.id, {
+      gemini_key: keyToSave,
       model: data.settings.model,
       anilist_user: data.settings.anilistUser ?? "",
       spoiler_free: data.settings.spoilerFree ? 1 : 0,
       theme: data.settings.theme,
       light_theme: data.settings.lightTheme,
       dark_theme: data.settings.darkTheme,
+      font: data.settings.font ?? "default",
       media_mode: data.mode === "MANGA" ? "MANGA" : "ANIME",
-      tunnel_url: data.settings.tunnelUrl ?? "",
-      stream_secret: data.settings.streamSecret ?? "",
     });
     return { ok: true };
   });
 
+export const callGeminiServer = createServerFn({ method: "POST" })
+  .inputValidator(
+    (data: { model: string; body: Record<string, unknown> }) => data,
+  )
+  .handler(async ({ data }) => {
+    const { currentUser } = await import("@/server/session.server");
+    const { getRepo } = await import("@/server/repo.server");
+    const { decryptValue } = await import("@/server/crypto.server");
+
+    let apiKey = "";
+    const user = await currentUser();
+    if (user) {
+      const settings = await getRepo().getSettings(user.id);
+      if (settings.gemini_key) {
+        apiKey = await decryptValue(settings.gemini_key);
+      }
+    }
+
+    if (!apiKey) {
+      throw new Error(
+        "No Gemini API key configured. Please add one in Settings to use AI features.",
+      );
+    }
+
+    const BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+    const res = await fetch(
+      `${BASE}/${encodeURIComponent(data.model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data.body),
+      },
+    );
+
+    const json = (await res.json()) as { error?: { message?: string } };
+    if (!res.ok) {
+      throw new Error(json.error?.message ?? `Gemini error ${res.status}`);
+    }
+    return json;
+  });
+
+export const listGeminiModelsServer = createServerFn({ method: "GET" }).handler(
+  async (): Promise<string[]> => {
+    const { currentUser } = await import("@/server/session.server");
+    const { getRepo } = await import("@/server/repo.server");
+    const { decryptValue } = await import("@/server/crypto.server");
+
+    let apiKey = "";
+    const user = await currentUser();
+    if (user) {
+      const settings = await getRepo().getSettings(user.id);
+      if (settings.gemini_key) {
+        apiKey = await decryptValue(settings.gemini_key);
+      }
+    }
+
+    if (!apiKey) {
+      return [];
+    }
+
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        models?: Array<{
+          name: string;
+          supportedGenerationMethods?: string[];
+        }>;
+      };
+      const excludedPatterns =
+        /(tts|speech|voice|robotics|rt-|live|audio|realtime|embedding|aqa|imagen|veo|image|video|diffusion|media|computer-use|vision-image)/i;
+      return (data.models || [])
+        .filter((m) =>
+          m.supportedGenerationMethods?.includes("generateContent"),
+        )
+        .map((m) => m.name.replace(/^models\//, ""))
+        .filter(
+          (name) =>
+            name.startsWith("gemini") &&
+            !excludedPatterns.test(name) &&
+            !name.includes("image") &&
+            !name.includes("video"),
+        );
+    } catch {
+      return [];
+    }
+  },
+);
+
 export const saveEntries = createServerFn({ method: "POST" })
-  .validator((data: { entries: LibraryEntry[] }) => data)
+  .inputValidator((data: { entries: LibraryEntry[] }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -84,7 +199,7 @@ export const saveEntries = createServerFn({ method: "POST" })
   });
 
 export const removeEntry = createServerFn({ method: "POST" })
-  .validator((data: { mediaId: number; mediaType: MediaType }) => data)
+  .inputValidator((data: { mediaId: number; mediaType: MediaType }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -93,8 +208,22 @@ export const removeEntry = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+export const removeEntries = createServerFn({ method: "POST" })
+  .inputValidator(
+    (data: { entries: { mediaId: number; mediaType: MediaType }[] }) => data,
+  )
+  .handler(async ({ data }) => {
+    const { requireUser } = await import("@/server/session.server");
+    const { getRepo } = await import("@/server/repo.server");
+    const user = await requireUser();
+    await getRepo().deleteEntries(user.id, data.entries);
+    return { ok: true };
+  });
+
 export const replaceLibrary = createServerFn({ method: "POST" })
-  .validator((data: { entries: LibraryEntry[]; types: MediaType[] }) => data)
+  .inputValidator(
+    (data: { entries: LibraryEntry[]; types: MediaType[] }) => data,
+  )
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -104,7 +233,7 @@ export const replaceLibrary = createServerFn({ method: "POST" })
   });
 
 export const saveNotes = createServerFn({ method: "POST" })
-  .validator((data: { notes: Note[] }) => data)
+  .inputValidator((data: { notes: Note[] }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -114,7 +243,7 @@ export const saveNotes = createServerFn({ method: "POST" })
   });
 
 export const removeNote = createServerFn({ method: "POST" })
-  .validator((data: { mediaId: number; mediaType: MediaType }) => data)
+  .inputValidator((data: { mediaId: number; mediaType: MediaType }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -124,7 +253,7 @@ export const removeNote = createServerFn({ method: "POST" })
   });
 
 export const replaceNotes = createServerFn({ method: "POST" })
-  .validator((data: { notes: Note[]; types: MediaType[] }) => data)
+  .inputValidator((data: { notes: Note[]; types: MediaType[] }) => data)
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -133,8 +262,30 @@ export const replaceNotes = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+export const saveCommunities = createServerFn({ method: "POST" })
+  .inputValidator((data: { communities: CommunityItem[] }) => data)
+  .handler(async ({ data }) => {
+    const { requireUser } = await import("@/server/session.server");
+    const { getRepo } = await import("@/server/repo.server");
+    const user = await requireUser();
+    await getRepo().upsertCommunities(user.id, data.communities);
+    return { ok: true };
+  });
+
+export const removeCommunity = createServerFn({ method: "POST" })
+  .inputValidator((data: { id: string }) => data)
+  .handler(async ({ data }) => {
+    const { requireUser } = await import("@/server/session.server");
+    const { getRepo } = await import("@/server/repo.server");
+    const user = await requireUser();
+    await getRepo().deleteCommunity(user.id, data.id);
+    return { ok: true };
+  });
+
 export const logImport = createServerFn({ method: "POST" })
-  .validator((data: { source: string; mode: string; count: number }) => data)
+  .inputValidator(
+    (data: { source: string; mode: string; count: number }) => data,
+  )
   .handler(async ({ data }) => {
     const { requireUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
@@ -143,12 +294,23 @@ export const logImport = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-export const clearLibraryAndNotes = createServerFn({ method: "POST" })
-  .handler(async () => {
+export const clearLibraryAndNotes = createServerFn({ method: "POST" }).handler(
+  async () => {
     const { currentUser } = await import("@/server/session.server");
     const { getRepo } = await import("@/server/repo.server");
     const user = await currentUser();
     if (!user) return { ok: true };
     await getRepo().clearLibraryAndNotes(user.id);
+    return { ok: true };
+  },
+);
+
+export const saveUserProfileFn = createServerFn({ method: "POST" })
+  .inputValidator((data: { profile: UserProfile }) => data)
+  .handler(async ({ data }) => {
+    const { requireUser } = await import("@/server/session.server");
+    const { getRepo } = await import("@/server/repo.server");
+    const user = await requireUser();
+    await getRepo().saveUserProfile(user.id, data.profile);
     return { ok: true };
   });

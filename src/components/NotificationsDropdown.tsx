@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import {
@@ -13,6 +13,10 @@ import {
   X,
 } from "lucide-react";
 import { fetchNextAiringEpisodes } from "@/lib/anilist";
+import {
+  notificationPermission,
+  showAppNotification,
+} from "@/lib/airing-notify";
 import { useLibrary } from "@/lib/store";
 import type { LibraryEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -96,17 +100,10 @@ export function NotificationsDropdown() {
   const [isOpen, setIsOpen] = useState(false);
   const { library, patch } = useLibrary();
   const [refreshing, setRefreshing] = useState(false);
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   const [filterTab, setFilterTab] = useState<
     "ALL" | "URGENT" | "CURRENT" | "PLANNING"
   >("ALL");
 
-  const notifiedKeysRef = useRef<Set<string>>(new Set());
 
   // Read notification keys e.g. ["123:5", "456:12"]
   const [readKeys, setReadKeys] = useState<Set<string>>(() => {
@@ -168,15 +165,15 @@ export function NotificationsDropdown() {
 
   // Live refresh airing schedule timestamps directly from AniList GraphQL
   const refreshSchedules = useCallback(async () => {
-    const animeEntries = library.filter(
-      (e) =>
-        e.media.type !== "MANGA" &&
-        (e.status === "CURRENT" || e.status === "PLANNING"),
-    );
-    if (!animeEntries.length) return;
-    const ids = animeEntries.map((e) => e.media.id);
     setRefreshing(true);
     try {
+      const animeEntries = library.filter(
+        (e) =>
+          e.media.type !== "MANGA" &&
+          (e.status === "CURRENT" || e.status === "PLANNING"),
+      );
+      if (!animeEntries.length) return;
+      const ids = animeEntries.map((e) => e.media.id);
       const map = await fetchNextAiringEpisodes(ids);
       map.forEach((nextEp, id) => {
         const existing = library.find((e) => e.media.id === id);
@@ -231,22 +228,21 @@ export function NotificationsDropdown() {
 
     library.forEach((entry) => {
       const nextEp = entry.media.nextEpisode;
-      if (nextEp) {
-        const airingAt = nextEp.airingAt;
-        const diffSec = airingAt - nowSec;
+      if (nextEp?.airingAt) {
+        const diffSec = nextEp.airingAt - nowSec;
         const ep = nextEp.episode;
         const key = `${entry.media.id}:${ep}`;
         if (dismissedKeys.has(key)) return;
         // Include only if episode is airing within 14 days (or already past/airing today)
         if (diffSec <= fourteenDaysSec) {
           const { timeStr, countdownStr, isWithin3Hours, isPast } =
-            formatAiringTime(airingAt);
+            formatAiringTime(nextEp.airingAt);
           items.push({
             id: entry.media.id,
             key,
             entry,
             episode: ep,
-            airingAt,
+            airingAt: nextEp.airingAt,
             timeStr,
             countdownStr,
             isWithin3Hours,
@@ -277,29 +273,6 @@ export function NotificationsDropdown() {
     return airingItems.some((x) => x.isWithin3Hours && !readKeys.has(x.key));
   }, [airingItems, readKeys]);
 
-  // Trigger browser notification for urgent items (< 3h)
-  useEffect(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) return;
-    if (Notification.permission === "granted") {
-      airingItems.forEach((item) => {
-        if (
-          item.isWithin3Hours &&
-          !readKeys.has(item.key) &&
-          !notifiedKeysRef.current.has(item.key)
-        ) {
-          notifiedKeysRef.current.add(item.key);
-          const opts: NotificationOptions = {
-            body: `${item.entry.media.title} Episode ${item.episode} airs soon (${item.countdownStr})!`,
-          };
-          if (item.entry.media.cover) {
-            opts.icon = item.entry.media.cover;
-          }
-          new Notification("Koka Airing Alert", opts);
-        }
-      });
-    }
-  }, [airingItems, readKeys]);
-
   const filteredItems = useMemo(() => {
     return airingItems.filter((item) => {
       if (filterTab === "URGENT") return item.isWithin3Hours;
@@ -324,24 +297,38 @@ export function NotificationsDropdown() {
     setReadKeys(next);
   }
 
-  async function requestNotificationPermission() {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      const perm = await Notification.requestPermission();
-      if (perm === "granted") {
-        toast.success("Desktop notifications enabled!");
-        if (airingItems.length) {
-          const item = airingItems[0];
-          const opts: NotificationOptions = {
-            body: `You will get desktop alerts when your anime episodes air! Next up: ${item?.entry.media.title ?? "Anime"}`,
-          };
-          if (item?.entry.media.cover) {
-            opts.icon = item.entry.media.cover;
-          }
-          new Notification("Koka Airing Alerts Active", opts);
-        }
-      } else {
-        toast.error("Browser notification permission denied.");
-      }
+  const [permission, setPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("default");
+
+  useEffect(() => {
+    setPermission(notificationPermission());
+  }, [isOpen]);
+
+  async function sendTestNotification() {
+    const item = airingItems[0];
+    const ok = await showAppNotification("Koka airing alerts are on", {
+      body: item
+        ? `You'll be told the moment episodes air. Next up: ${item.entry.media.title}, episode ${item.episode}.`
+        : "You'll be told the moment your episodes air.",
+      icon: item?.entry.media.cover ?? undefined,
+      tag: "koka-test",
+      url: "/",
+    });
+    if (ok) toast.success("Notification sent");
+    else toast.error("This device refused to show a notification.");
+  }
+
+  async function enableNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    const perm = await Notification.requestPermission();
+    setPermission(perm);
+    if (perm === "granted") {
+      await sendTestNotification();
+    } else {
+      toast.error(
+        "Notifications are blocked. Allow them for this site in your browser settings.",
+      );
     }
   }
 
@@ -351,13 +338,13 @@ export function NotificationsDropdown() {
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
         className={cn(
-          "relative flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-full md:rounded-lg border border-border text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-foreground active:scale-95",
+        "relative flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-full md:rounded-lg border border-border text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-foreground active:scale-95",
           hasUrgent ? "border-primary/50 text-primary" : "",
         )}
         title="Airing Schedule Notifications"
       >
         <Bell className="h-4 w-4" />
-        {mounted && unreadCount > 0 ? (
+        {unreadCount > 0 ? (
           <span
             className={cn(
               "absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none text-primary-foreground",
@@ -369,146 +356,148 @@ export function NotificationsDropdown() {
         ) : null}
       </button>
 
-      {isOpen && typeof document !== "undefined"
+      {isOpen
         ? createPortal(
-            <>
-              {/* Invisible backdrop overlay for outside click */}
-              <div
-                className="fixed inset-0 z-[125]"
-                onClick={() => setIsOpen(false)}
-              />
+          <>
+            {/* Backdrop overlay for closing */}
+            <div
+              className="fixed inset-0 z-[125]"
+              onClick={() => setIsOpen(false)}
+            />
 
-              {/* Fixed popup completely outside header */}
-              <div className="fixed inset-x-4 top-16 z-[130] mx-auto w-auto max-w-sm max-h-[80vh] overflow-y-auto sm:inset-auto sm:right-8 sm:top-14 sm:w-96 border border-border/80 glass-popover rounded-2xl shadow-2xl p-4 flex flex-col gap-3 animate-in fade-in zoom-in-95 duration-150">
-                <div className="flex items-center justify-between pb-3 border-b border-border/80">
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-4 w-4 text-primary" />
-                    <h3 className="font-display text-sm font-semibold">
-                      Airing Schedule
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void refreshSchedules()}
-                      disabled={refreshing}
-                      className="p-1 text-muted-foreground hover:text-primary transition-all duration-150 active:scale-90 disabled:opacity-50"
-                      title="Sync live schedules with AniList"
-                    >
-                      <RefreshCw
-                        className={cn(
-                          "h-4 w-4",
-                          refreshing ? "animate-spin text-primary" : "",
-                        )}
-                      />
-                    </button>
-                    {unreadCount > 0 ? (
-                      <button
-                        type="button"
-                        onClick={markAllRead}
-                        className="p-1 text-muted-foreground hover:text-primary transition-colors"
-                        title="Mark all as read"
-                      >
-                        <CheckCheck className="h-4 w-4" />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={clearReadNotifs}
-                      className="p-1 text-muted-foreground hover:text-destructive transition-colors"
-                      title="Clear all read notifications"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsOpen(false)}
-                      className="p-1 text-muted-foreground hover:text-foreground transition-colors"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
+            {/* Portal popup — outside header so backdrop-filter:blur actually works */}
+            <div className="fixed inset-x-4 top-16 z-[130] mx-auto w-auto max-w-sm max-h-[80vh] overflow-y-auto sm:inset-auto sm:right-8 sm:top-14 sm:w-96 border border-border/80 glass-popover rounded-2xl shadow-2xl p-4 flex flex-col gap-3 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-primary" />
+                <h3 className="font-display text-sm font-semibold">
+                  Airing Schedule
+                </h3>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshSchedules()}
+                  disabled={refreshing}
+                  className="p-1 text-muted-foreground hover:text-primary transition-all duration-150 active:scale-90 disabled:opacity-50"
+                  title="Sync live schedules with AniList"
+                >
+                  <RefreshCw
+                    className={cn(
+                      "h-4 w-4",
+                      refreshing ? "animate-spin text-primary" : "",
+                    )}
+                  />
+                </button>
+                {unreadCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={markAllRead}
+                    className="p-1 text-muted-foreground hover:text-primary transition-colors"
+                    title="Mark all as read"
+                  >
+                    <CheckCheck className="h-4 w-4" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={clearReadNotifs}
+                  className="p-1 text-muted-foreground hover:text-destructive transition-colors"
+                  title="Clear all read notifications"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  className="p-1 text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
 
-                {/* Filter Tabs */}
-                <div className="mt-3 flex flex-wrap gap-1">
-                  {(
-                    [
-                      ["ALL", "All"],
-                      ["URGENT", "Airing Soon"],
-                      ["CURRENT", "Watching"],
-                      ["PLANNING", "Planned"],
-                    ] as const
-                  ).map(([tab, label]) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setFilterTab(tab)}
+            {/* Filter Tabs */}
+            <div className="mt-3 flex flex-wrap gap-1">
+              {(
+                [
+                  ["ALL", "All"],
+                  ["URGENT", "Airing Soon"],
+                  ["CURRENT", "Watching"],
+                  ["PLANNING", "Planned"],
+                ] as const
+              ).map(([tab, label]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilterTab(tab)}
+                  className={cn(
+                    "rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                    filterTab === tab
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary/60 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Notification items */}
+            <div className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-1">
+              {filteredItems.length ? (
+                filteredItems.map((item) => {
+                  const isRead = readKeys.has(item.key);
+                  return (
+                    <div
+                      key={item.key}
+                      onClick={() => toggleRead(item.key)}
                       className={cn(
-                        "rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                        filterTab === tab
-                          ? "bg-primary text-primary-foreground font-semibold"
-                          : "bg-secondary/50 text-muted-foreground hover:text-foreground",
+                        "group relative flex cursor-pointer gap-3 rounded-xl border p-2.5 transition-all duration-200 hover:border-primary/40",
+                        isRead
+                          ? "border-border/40 bg-secondary/30 opacity-60"
+                          : item.isWithin3Hours
+                            ? "border-primary/50 bg-primary/10"
+                            : "border-border/60 bg-card/60",
                       )}
                     >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Notification items */}
-                <div className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-1">
-                  {filteredItems.length ? (
-                    filteredItems.map((item) => {
-                      const isRead = readKeys.has(item.key);
-                      return (
-                        <div
-                          key={item.key}
-                          onClick={() => toggleRead(item.key)}
-                          className={cn(
-                            "group relative flex cursor-pointer gap-3 rounded-xl border p-2.5 transition-all duration-200 hover:border-primary/40",
-                            isRead
-                              ? "border-border/40 bg-secondary/30 opacity-60"
-                              : item.isWithin3Hours
-                                ? "border-primary/50 bg-primary/10"
-                                : "border-border/60 bg-card/60",
-                          )}
-                        >
-                          <img
-                            src={item.entry.media.cover ?? ""}
-                            alt=""
-                            className="h-12 w-9 rounded-md object-cover"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-1">
-                              <Link
-                                to="/anime/$id"
-                                params={{ id: String(item.id) }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleRead(item.key);
-                                  setIsOpen(false);
-                                }}
-                                className="line-clamp-1 text-xs font-semibold hover:text-primary"
-                              >
-                                {item.entry.media.title}
-                              </Link>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  dismissItem(item.key);
-                                }}
-                                className="p-0.5 text-muted-foreground hover:text-destructive transition-colors opacity-70 hover:opacity-100"
-                                title="Dismiss notification"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-muted-foreground">
-                              Episode {item.episode} · {item.timeStr}
-                            </p>
-                            <div className="mt-1 flex items-center justify-between">
+                      <img
+                        src={item.entry.media.cover ?? ""}
+                        alt=""
+                        className="h-12 w-9 rounded-md object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-1">
+                          <Link
+                            to="/anime/$id"
+                            params={{ id: String(item.id) }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleRead(item.key);
+                              setIsOpen(false);
+                            }}
+                            className="line-clamp-1 text-xs font-semibold hover:text-primary"
+                          >
+                            {item.entry.media.title}
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              dismissItem(item.key);
+                            }}
+                            className="p-0.5 text-muted-foreground hover:text-destructive transition-colors opacity-70 hover:opacity-100"
+                            title="Dismiss notification"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          Episode {item.episode} · {item.timeStr}
+                        </p>
+                        <div className="mt-1 flex items-center justify-between">
+                          <div className="flex items-center gap-1.5">
+                            {item.entry.progress < item.episode - 1 ? (
                               <span
                                 className={cn(
                                   "inline-block rounded-full px-2 py-0.2 text-[10px] font-medium",
@@ -517,40 +506,76 @@ export function NotificationsDropdown() {
                                     : "bg-primary/10 text-primary",
                                 )}
                               >
-                                {item.countdownStr}
+                                {item.entry.progress}/{item.episode - 1}
                               </span>
-                              <span className="text-[10px] text-muted-foreground group-hover:text-foreground">
-                                {isRead
-                                  ? "Read (click to unread)"
-                                  : "Click to mark read"}
-                              </span>
-                            </div>
+                            ) : null}
+                            <span
+                              className={cn(
+                                "inline-block rounded-full px-2 py-0.2 text-[10px] font-medium",
+                                item.isWithin3Hours
+                                  ? "bg-destructive/15 text-destructive"
+                                  : "bg-primary/10 text-primary",
+                              )}
+                            >
+                              {item.countdownStr}
+                            </span>
                           </div>
+                          <span className="text-[10px] text-muted-foreground group-hover:text-foreground">
+                            {isRead
+                              ? "Read (click to unread)"
+                              : "Click to mark read"}
+                          </span>
                         </div>
-                      );
-                    })
-                  ) : (
-                    <div className="py-8 text-center text-xs text-muted-foreground space-y-1">
-                      <Sparkles className="mx-auto h-5 w-5 text-muted-foreground/60" />
-                      <p>No upcoming episodes found in your schedule.</p>
+                      </div>
                     </div>
-                  )}
+                  );
+                })
+              ) : (
+                <div className="py-8 text-center text-xs text-muted-foreground space-y-1">
+                  <Sparkles className="mx-auto h-5 w-5 text-muted-foreground/60" />
+                  <p>No upcoming episodes found in your schedule.</p>
                 </div>
+              )}
+            </div>
 
-                {/* Desktop Notification Request */}
-                <div className="mt-3 border-t border-border pt-2.5 text-center">
-                  <button
-                    type="button"
-                    onClick={requestNotificationPermission}
-                    className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-primary transition-colors"
-                  >
-                    <Volume2 className="h-3 w-3" /> Enable Browser Desktop Alerts
-                  </button>
-                </div>
-              </div>
-            </>,
-            document.body,
-          )
+            {/* Browser notification status */}
+            <div className="mt-3 space-y-1 border-t border-border pt-2.5 text-center">
+              {permission === "unsupported" ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Notifications aren&apos;t supported here. On iPhone, add Koka
+                  to your Home Screen first.
+                </p>
+              ) : permission === "denied" ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Alerts are blocked. Allow notifications for this site in your
+                  browser settings.
+                </p>
+              ) : permission === "granted" ? (
+                <button
+                  type="button"
+                  onClick={() => void sendTestNotification()}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-primary transition-colors"
+                >
+                  <Volume2 className="h-3 w-3" /> Airing alerts on · Send a test
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void enableNotifications()}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-primary transition-colors"
+                >
+                  <Volume2 className="h-3 w-3" /> Enable airing alerts
+                </button>
+              )}
+              <p className="text-[10px] text-muted-foreground/70">
+                Sent when an episode airs, while Koka is open or running in the
+                background.
+              </p>
+            </div>
+            </div>
+          </>,
+          document.body,
+        )
         : null}
     </div>
   );

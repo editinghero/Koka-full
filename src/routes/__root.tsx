@@ -14,6 +14,7 @@ import { AppShell } from "@/components/AppShell";
 import { AuthScreen } from "@/components/AuthScreen";
 import { PinLock } from "@/components/PinLock";
 import { SplashScreen } from "@/components/SplashScreen";
+import { ALL_THEMES } from "@/lib/themes";
 import {
   applyThemeFromSettings,
   boot,
@@ -23,6 +24,7 @@ import {
 import { clearPin, isLocked } from "@/lib/pin";
 import { signOut } from "@/lib/auth.functions";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { initTapLock } from "@/lib/tap-lock";
 
 function NotFoundComponent() {
@@ -52,16 +54,18 @@ function NotFoundComponent() {
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   console.error(error);
   const router = useRouter();
+  const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          This page didn't load
+          {isOffline ? "You are offline" : "This page didn't load"}
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Something went wrong on our end. You can try refreshing or head back
-          home.
+          {isOffline
+            ? "Showing cached content. You can continue accessing your library and saved notes."
+            : "Something went wrong on our end. You can try refreshing or head back home."}
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
@@ -98,6 +102,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             "A calm, all-in-one anime workspace: AniList & MAL import, seasonal charts, AI news and markdown notes.",
         },
         { name: "author", content: "Koka" },
+        { name: "theme-color", content: "#191213" },
         { property: "og:title", content: "Koka — Anime Dashboard" },
         {
           property: "og:description",
@@ -121,10 +126,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         },
         { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
         { rel: "manifest", href: "/manifest.webmanifest" },
-        { rel: "dns-prefetch", href: "https://fonts.googleapis.com" },
-        { rel: "dns-prefetch", href: "https://fonts.gstatic.com" },
-        { rel: "dns-prefetch", href: "https://s4.anilist.co" },
-        { rel: "dns-prefetch", href: "https://media.kitsu.app" },
         { rel: "preconnect", href: "https://fonts.googleapis.com" },
         {
           rel: "preconnect",
@@ -132,13 +133,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           crossOrigin: "anonymous",
         },
         {
-          rel: "preconnect",
-          href: "https://s4.anilist.co",
-          crossOrigin: "anonymous",
-        },
-        {
           rel: "stylesheet",
-          href: "https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Manrope:wght@400;500;600&display=swap",
+          href: "https://fonts.googleapis.com/css2?family=Manrope:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&family=Sora:ital,wght@0,500;0,600;0,700;1,500;1,600;1,700&family=Cormorant+Garamond:wght@600;700&family=Lato:wght@400;700&family=Bricolage+Grotesque:wght@400;500;700;800&family=Fraunces:opsz,wght@9..144,500..700&family=DM+Sans:wght@400;500;700&family=Instrument+Serif&family=Figtree:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,500..700;1,6..72,400..600&family=Syne:wght@700;800&family=Space+Grotesk:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap",
         },
       ],
     }),
@@ -149,18 +145,29 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   },
 );
 
+/** Theme id → page background, so the boot script can set the browser bar colour before React loads. */
+const THEME_COLORS_JSON = JSON.stringify(
+  Object.fromEntries(ALL_THEMES.map((t) => [t.id, t.swatch[0]])),
+);
+
 function RootShell({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              'try{if(localStorage.getItem("koka:font-force")==="1")document.documentElement.setAttribute("data-font-force","true")}catch(e){}',
+          }}
+        />
         <HeadContent />
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{var c=localStorage.getItem("koka:cache");var f=localStorage.getItem("koka:font");if(!f&&c){var p0=JSON.parse(c);if(p0&&p0.settings&&p0.settings.font)f=p0.settings.font;}if(f)document.documentElement.setAttribute("data-font",f);if(c){var p=JSON.parse(c);if(p&&p.settings){var dark=p.settings.theme==="dark";var t=dark?(p.settings.darkTheme||"umi"):(p.settings.lightTheme||"paper");document.documentElement.classList.toggle("dark",dark);document.documentElement.setAttribute("data-theme",t);}}}catch(e){}`,
+            __html: `var THEME_COLORS=${THEME_COLORS_JSON};try{var c=localStorage.getItem("koka:cache");var f=localStorage.getItem("koka:font");if(!f&&c){var p0=JSON.parse(c);if(p0&&p0.settings&&p0.settings.font)f=p0.settings.font;}if(f)document.documentElement.setAttribute("data-font",f);if(c){var p=JSON.parse(c);if(p&&p.settings){var dark=p.settings.theme==="dark";var t=dark?(p.settings.darkTheme||"umi"):(p.settings.lightTheme||"paper");document.documentElement.classList.toggle("dark",dark);document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');var k=t==="coral"?"koka":t;if(m&&THEME_COLORS[k])m.setAttribute("content",THEME_COLORS[k]);var cc=localStorage.getItem("koka:custom-css:"+(dark?"dark":"light"));if(cc){document.documentElement.setAttribute("data-theme","custom");var ce=document.getElementById("koka-custom-theme")||document.createElement("style");ce.id="koka-custom-theme";ce.textContent=cc;document.head.appendChild(ce);var cb=localStorage.getItem("koka:custom-bg:"+(dark?"dark":"light"));if(m&&cb)m.setAttribute("content",cb);}}}}catch(e){}`,
           }}
         />
       </head>
-      <body suppressHydrationWarning>
+      <body>
         {children}
         <Scripts />
       </body>
@@ -168,11 +175,58 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+function NetworkStatusNotifier() {
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    let refreshTimeout: ReturnType<typeof setTimeout> | undefined;
+
+    const handleOffline = () => {
+      if (refreshTimeout) clearTimeout(refreshTimeout);
+      toast.error("You are currently offline. Showing cached content.", {
+        id: "network-status",
+        duration: Infinity,
+      });
+    };
+
+    const handleOnline = () => {
+      toast.success("Back online! Refreshing in 3 seconds...", {
+        id: "network-status",
+        duration: 3000,
+      });
+      if (refreshTimeout) clearTimeout(refreshTimeout);
+      refreshTimeout = setTimeout(() => {
+        window.location.reload();
+      }, 3000);
+    };
+
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+
+    if (!navigator.onLine) {
+      handleOffline();
+    }
+
+    return () => {
+      if (refreshTimeout) clearTimeout(refreshTimeout);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, []);
+
+  return null;
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   return (
     <QueryClientProvider client={queryClient}>
+      <NetworkStatusNotifier />
       <AuthGate>
         {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
         <AppShell>
@@ -186,12 +240,9 @@ function RootComponent() {
 
 function AuthGate({ children }: { children: ReactNode }) {
   const { user, ready, reload } = useSession();
-  const [locked, setLocked] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [locked, setLocked] = useState(() => isLocked());
 
   useEffect(() => {
-    setMounted(true);
-    setLocked(isLocked());
     applyThemeFromSettings();
     initTapLock();
     void boot();
@@ -203,14 +254,6 @@ function AuthGate({ children }: { children: ReactNode }) {
     window.addEventListener("koka:lock", onLock);
     return () => window.removeEventListener("koka:lock", onLock);
   }, [user]);
-
-  // Always render children (AppShell) wrapper so SSR and client trees match.
-  // Individual branches inside are hidden/shown via client state after mount.
-  if (!mounted) {
-    // Server and first paint: render the shell so tree shape matches.
-    // suppressHydrationWarning allows minor attr differences (theme classes etc.)
-    return <>{children}</>;
-  }
 
   if (!ready && !user) {
     return <div className="min-h-screen bg-background" />;

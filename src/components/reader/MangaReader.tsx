@@ -170,6 +170,10 @@ export function MangaReader({
     [],
   );
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState<number>(0);
+  // Per-page error retry tracking
+  const [pageErrors, setPageErrors] = useState<Record<number, number>>({});
 
   // Novel & Document State
   const isPdf = chapterFile.toLowerCase().endsWith(".pdf");
@@ -181,7 +185,9 @@ export function MangaReader({
   const isEpub = isNovel;
   const [epubContent, setEpubContent] = useState<string>("");
   const [isEpubLoading, setIsEpubLoading] = useState<boolean>(false);
+  const [epubError, setEpubError] = useState<string | null>(null);
   const [novelFontSize, setNovelFontSize] = useState<number>(18);
+  const [novelLineHeight, setNovelLineHeight] = useState<number>(1.8);
 
   const getEpubScrollStorageKey = useCallback(
     (chapter = chapterFile, section = currentPage) =>
@@ -422,6 +428,7 @@ export function MangaReader({
   useEffect(() => {
     let active = true;
     setIsLoading(true);
+    setLoadError(null);
 
     fetchMangaChapterPages(slug, chapterFile)
       .then((info) => {
@@ -434,16 +441,20 @@ export function MangaReader({
         );
         setCurrentPage(validInitial);
         setIsLoading(false);
+        setPageErrors({});
       })
       .catch((err) => {
         console.error("Failed to load chapter pages:", err);
-        if (active) setIsLoading(false);
+        if (active) {
+          setIsLoading(false);
+          setLoadError("Failed to load chapter. Check your connection and try again.");
+        }
       });
 
     return () => {
       active = false;
     };
-  }, [slug, chapterFile, initialPage]);
+  }, [slug, chapterFile, initialPage, retryCount]);
 
   // Load Novel / EPUB chapter content when viewing a text/novel chapter
   useEffect(() => {
@@ -464,33 +475,32 @@ export function MangaReader({
         return res.text();
       })
       .then((html) => {
-        // Only rewrite if un-rewritten relative paths remain (avoiding double-proxying)
-        if (html.includes('src="../') || html.includes('href="../') || html.includes('xlink:href="../')) {
-          try {
-            const pageIndex = Math.max(0, currentPage - 1);
-            const cleaned = html.replace(
-              /\b(src|href|xlink:href)=["'](?:\.\.\/)+([^"']+)["']/gi,
-              (_, attr, resPath) =>
-                `${attr}="${buildStreamUrl("/api/stream/manga-page", {
-                  slug,
-                  chapter: chapterFile,
-                  epubResource: resPath,
-                })}"`,
-            );
-            setEpubContent(cleaned);
-          } catch {
-            setEpubContent(html);
-          }
-        } else {
-          setEpubContent(html);
-        }
+        // Rewrite relative resource paths to proxied API URLs
+        const rewriteAttr = (attr: string, resPath: string) =>
+          `${attr}="${buildStreamUrl("/api/stream/manga-page", {
+            slug,
+            chapter: chapterFile,
+            epubResource: resPath,
+          })}"`;
+        // Rewrite ../relative paths
+        let cleaned = html.replace(
+          /\b(src|href|xlink:href)=["'](?:\.\.\/)+([^"']+)["']/gi,
+          (_, attr, resPath) => rewriteAttr(attr, resPath),
+        );
+        // Also rewrite bare relative paths without ../ for images and stylesheets
+        cleaned = cleaned.replace(
+          /\b(src|href)=["'](?!https?:\/\/|#|data:|mailto:)([^"'/][^"']*\.(?:jpg|jpeg|png|gif|webp|svg|css|otf|ttf|woff2?))["']/gi,
+          (_, attr, resPath) => rewriteAttr(attr, resPath),
+        );
+        setEpubContent(cleaned);
         setIsEpubLoading(false);
       })
       .catch((err) => {
         console.warn("Failed to load novel chapter:", err);
         setIsEpubLoading(false);
+        setEpubError("Failed to load this section. Tap to retry.");
       });
-  }, [isNovel, isLoading, slug, chapterFile, currentPage]);
+  }, [isNovel, isLoading, slug, chapterFile, currentPage, retryCount]);
 
   // Restore EPUB scroll position within the current spine section after content loads.
   useEffect(() => {

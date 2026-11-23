@@ -8,7 +8,11 @@ import {
   Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { NEWS_SOURCES } from "@/lib/news/sources";
+import {
+  ADULT_SOURCE_IDS,
+  NEWS_SOURCES,
+  getSourceById,
+} from "@/lib/news/sources";
 import { useLiveNews } from "@/lib/news/useLiveNews";
 import type { NewsArticle } from "@/lib/news/types";
 import { Button } from "@/components/ui/button";
@@ -40,6 +44,7 @@ function formatRelativeTime(dateStr: string): string {
 function NewsCard({ article }: { article: NewsArticle }) {
   const [imageError, setImageError] = useState(false);
   const timeAgo = formatRelativeTime(article.publishedAt);
+  const isAdult = getSourceById(article.sourceId)?.adult === true;
   const hasImage = Boolean(article.imageUrl) && !imageError;
 
   return (
@@ -60,8 +65,18 @@ function NewsCard({ article }: { article: NewsArticle }) {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-          <span className="font-semibold text-foreground/90">
+          <span
+            className={cn(
+              "font-semibold",
+              isAdult ? "text-destructive" : "text-foreground/90",
+            )}
+          >
             {article.sourceName}
+            {isAdult ? (
+              <span className="ml-1 rounded border border-destructive/50 px-1 text-[9px] font-bold">
+                18+
+              </span>
+            ) : null}
           </span>
           {timeAgo ? (
             <>
@@ -146,9 +161,7 @@ export function LiveNewsFeed() {
 
   const [showSourceSelector, setShowSourceSelector] = useState(false);
 
-  const updatedTimeStr = lastUpdated
-    ? formatRelativeTime(new Date(lastUpdated).toISOString())
-    : null;
+  const updatedTimeStr = lastUpdated ? formatRelativeTime(new Date(lastUpdated).toISOString()) : null;
 
   return (
     <section className="mt-8 space-y-4">
@@ -210,13 +223,17 @@ export function LiveNewsFeed() {
       >
         <div className="panel p-3 space-y-2">
           <div className="flex items-center justify-between text-xs text-muted-foreground pb-1">
-            <span className="font-medium text-foreground">
-              Select Networks:
-            </span>
+            <span className="font-medium text-foreground">Select Networks:</span>
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => selectAllSources(NEWS_SOURCES.map((s) => s.id))}
+                onClick={() =>
+                  selectAllSources([
+                    // 18+ sources stay opt-in: keep only the ones already chosen.
+                    ...NEWS_SOURCES.filter((s) => !s.adult).map((s) => s.id),
+                    ...selectedSources.filter((id) => ADULT_SOURCE_IDS.includes(id)),
+                  ])
+                }
                 className="text-[11px] text-muted-foreground hover:text-primary transition-colors"
               >
                 Select all
@@ -226,9 +243,7 @@ export function LiveNewsFeed() {
                 type="button"
                 onClick={() =>
                   selectAllSources(
-                    NEWS_SOURCES.filter((s) => s.defaultEnabled).map(
-                      (s) => s.id,
-                    ),
+                    NEWS_SOURCES.filter((s) => s.defaultEnabled).map((s) => s.id),
                   )
                 }
                 className="text-[11px] text-muted-foreground hover:text-primary transition-colors"
@@ -238,10 +253,16 @@ export function LiveNewsFeed() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none no-scrollbar">
-            {NEWS_SOURCES.map((source) => {
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            {[...NEWS_SOURCES]
+              .sort(
+                (a, b) =>
+                  Number(!!a.adult) - Number(!!b.adult) || a.priority - b.priority,
+              )
+              .map((source) => {
               const isSelected = selectedSources.includes(source.id);
               const isFailed = failedSources.includes(source.id);
+              const isAdult = source.adult === true;
 
               return (
                 <button
@@ -252,11 +273,18 @@ export function LiveNewsFeed() {
                   className={cn(
                     "shrink-0 rounded-full border px-3 py-1 text-xs transition-colors whitespace-nowrap flex items-center gap-1.5",
                     isSelected
-                      ? "border-primary bg-primary text-primary-foreground font-medium shadow-xs"
-                      : "border-border text-muted-foreground hover:text-foreground hover:border-primary/50",
+                      ? isAdult
+                        ? "border-destructive bg-destructive text-destructive-foreground font-medium shadow-xs"
+                        : "border-primary bg-primary text-primary-foreground font-medium shadow-xs"
+                      : isAdult
+                        ? "border-destructive/40 text-destructive/90 hover:border-destructive hover:bg-destructive/10"
+                        : "border-border text-muted-foreground hover:text-foreground hover:border-primary/50",
                   )}
                 >
                   <span>{source.name}</span>
+                  {isAdult ? (
+                    <span className="text-[9px] font-bold opacity-90">18+</span>
+                  ) : null}
                   {isFailed ? (
                     <span
                       title="Source temporarily unavailable"
@@ -272,9 +300,7 @@ export function LiveNewsFeed() {
             <p className="text-[11px] text-amber-500/90 flex items-center gap-1 pt-1">
               <AlertCircle className="h-3 w-3 shrink-0" />
               <span>
-                {failedSources.length} source
-                {failedSources.length > 1 ? "s" : ""} unavailable on last check
-                ({failedSources.join(", ")}).
+                {failedSources.length} source{failedSources.length > 1 ? "s" : ""} unavailable on last check ({failedSources.join(", ")}).
               </span>
             </p>
           ) : null}
@@ -306,10 +332,7 @@ export function LiveNewsFeed() {
               disabled={isRefreshing}
             >
               <RefreshCw
-                className={cn(
-                  "mr-1.5 h-3.5 w-3.5",
-                  isRefreshing && "animate-spin",
-                )}
+                className={cn("mr-1.5 h-3.5 w-3.5", isRefreshing && "animate-spin")}
               />
               Retry
             </Button>
@@ -323,8 +346,7 @@ export function LiveNewsFeed() {
             No recent articles found
           </h3>
           <p className="mx-auto max-w-md text-xs text-muted-foreground">
-            Selected news networks haven't published articles within the 14-day
-            window. Try enabling more sources or refreshing.
+            Selected news networks haven't published articles within the 14-day window. Try enabling more sources or refreshing.
           </p>
           <div className="pt-2">
             <Button
@@ -334,10 +356,7 @@ export function LiveNewsFeed() {
               disabled={isRefreshing}
             >
               <RefreshCw
-                className={cn(
-                  "mr-1.5 h-3.5 w-3.5",
-                  isRefreshing && "animate-spin",
-                )}
+                className={cn("mr-1.5 h-3.5 w-3.5", isRefreshing && "animate-spin")}
               />
               Refresh
             </Button>

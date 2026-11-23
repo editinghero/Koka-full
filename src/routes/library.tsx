@@ -9,16 +9,20 @@ import {
   UserRound,
   Plus,
   Minus,
+  Play,
   ExternalLink,
   HardDriveDownload,
   FolderSync,
-  Play,
-  BookOpen,
 } from "lucide-react";
-import { AnimeCard, Cover, countdown } from "@/components/AnimeCard";
+import {
+  AnimeCard,
+  AnimeCommunityCornerButton,
+  Cover,
+  countdown,
+} from "@/components/AnimeCard";
 import { PageHeader } from "@/components/AppShell";
 import { useLibrary, useMediaMode } from "@/lib/store";
-import { getActiveMediaScan, buildStreamUrl } from "@/lib/tunnel-client";
+import { getActiveMediaScan } from "@/lib/tunnel-client";
 import { UnlinkedFolderModal } from "@/components/UnlinkedFolderModal";
 import { VideoPlayer } from "@/components/player/VideoPlayer";
 import { MangaReader } from "@/components/reader/MangaReader";
@@ -31,7 +35,6 @@ import {
   mediaTypeOf,
   type WatchStatus,
   type LibraryEntry,
-  type AnimeMedia,
 } from "@/lib/types";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -56,7 +59,15 @@ export const Route = createFileRoute("/library")({
   component: LibraryPage,
 });
 
-type SortKey = "updated" | "title" | "score" | "progress";
+type SortKey =
+  | "updated"
+  | "title"
+  | "score"
+  | "progress"
+  | "startedAt"
+  | "completedAt"
+  | "releaseDate"
+  | "anilistScore";
 type ViewMode = "grid" | "list";
 
 const STORAGE_KEYS = {
@@ -64,6 +75,7 @@ const STORAGE_KEYS = {
   sort: "koka:library:sort",
   status: "koka:library:status",
   genre: "koka:library:genre",
+  rating: "koka:library:rating",
 };
 
 function getStoredValue<T extends string>(key: string, fallback: T): T {
@@ -120,10 +132,14 @@ function LibraryListRow({
   return (
     <div
       data-card-press
-      className="panel card-pressable flex flex-col md:flex-row items-start md:items-center justify-between gap-3 p-3 transition-all duration-150 active:scale-[0.99] active:opacity-90 hover:border-primary/40 min-w-0 overflow-hidden"
+      className="relative panel card-pressable flex flex-col md:flex-row items-start md:items-center justify-between gap-3 p-3 transition-all duration-150 active:scale-[0.99] active:opacity-90 hover:border-primary/40 min-w-0 overflow-hidden"
     >
+      <AnimeCommunityCornerButton
+        media={media}
+        className="absolute top-2 right-2 z-10"
+      />
       {/* Cover & Title */}
-      <div className="flex items-center gap-3 min-w-0 flex-1 w-full md:w-auto">
+      <div className="flex items-center gap-3 min-w-0 flex-1 w-full md:w-auto pr-12 md:pr-0">
         <Link
           to="/anime/$id"
           params={{ id: String(media.id) }}
@@ -143,66 +159,85 @@ function LibraryListRow({
             >
               {media.title}
             </Link>
-            {media.seasonYear ? (
-              <span className="text-xs text-muted-foreground shrink-0 hidden sm:inline">
-                ({media.seasonYear})
-              </span>
+            {media.siteUrl ? (
+              <a
+                href={media.siteUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-muted-foreground/60 hover:text-primary shrink-0"
+                title="View on AniList"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </a>
             ) : null}
           </div>
+          <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+            {[
+              media.format ?? (unit === "ch" ? "MANGA" : "TV"),
+              media.seasonYear
+                ? `${media.season ?? ""} ${media.seasonYear}`
+                : null,
+              total ? `${total} ${copy.unitShort}` : null,
+              media.studios?.[0],
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
 
-          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-muted-foreground">
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <span
               className={cn(
-                "inline-flex items-center rounded-full px-2 py-0.5 font-medium",
-                entry.status === "CURRENT" &&
-                  "bg-primary/10 text-primary border border-primary/20",
-                entry.status === "COMPLETED" &&
-                  "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20",
-                entry.status === "PLANNING" &&
-                  "bg-amber-500/10 text-amber-500 border border-amber-500/20",
-                entry.status === "DROPPED" &&
-                  "bg-rose-500/10 text-rose-500 border border-rose-500/20",
-                entry.status === "PAUSED" &&
-                  "bg-muted text-muted-foreground border border-border",
-                entry.status === "REPEATING" &&
-                  "bg-indigo-500/10 text-indigo-500 border border-indigo-500/20",
+                "rounded-full px-2 py-0.2 text-[10px] font-medium border whitespace-nowrap",
+                entry.status === "CURRENT" || entry.status === "REPEATING"
+                  ? "bg-primary/10 border-primary/30 text-primary"
+                  : entry.status === "COMPLETED"
+                    ? "bg-success/10 border-success/30 text-success"
+                    : "bg-secondary border-border text-muted-foreground",
               )}
             >
               {statusLabel(entry.status, mode)}
             </span>
 
-            {media.format ? (
-              <span className="hidden sm:inline">· {media.format}</span>
-            ) : null}
+            {media.genres?.slice(0, 2).map((g) => (
+              <span
+                key={g}
+                className="hidden sm:inline-block rounded-full bg-secondary px-2 py-0.2 text-[10px] text-muted-foreground whitespace-nowrap"
+              >
+                {g}
+              </span>
+            ))}
 
-            {entry.repeat ? (
-              <span className="hidden md:inline">
-                · {mode === "MANGA" ? "reread" : "rewatched"} {entry.repeat}×
+            {entry.tags?.slice(0, 2).map((t) => (
+              <span
+                key={t}
+                className="rounded bg-primary/10 px-1.5 py-0.2 text-[10px] font-medium text-primary whitespace-nowrap"
+              >
+                #{t.trim().toLowerCase()}
+              </span>
+            ))}
+
+            {media.nextEpisode ? (
+              <span className="text-[10px] text-primary font-medium whitespace-nowrap">
+                EP{media.nextEpisode.episode} in{" "}
+                {countdown(media.nextEpisode.airingAt)}
               </span>
             ) : null}
           </div>
         </div>
       </div>
 
-      {/* Progress & Controls */}
-      <div className="flex items-center justify-between md:justify-end gap-3 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-border/50">
-        <div className="flex flex-col gap-1 min-w-[100px] sm:min-w-[120px]">
-          <div className="flex justify-between items-center text-xs">
-            <span className="font-medium text-foreground">
-              {entry.progress}{" "}
-              <span className="text-muted-foreground">
-                / {total ?? "?"} {unit}
-              </span>
+      {/* Progress Bar & Controls */}
+      <div className="flex items-center justify-between md:justify-end gap-2.5 sm:gap-4 w-full md:w-auto shrink-0 border-t border-border md:border-0 pt-2.5 md:pt-0 md:pr-12">
+        <div className="flex flex-col gap-1 min-w-[5.5rem] w-28 sm:w-36">
+          <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-muted-foreground">
+            <span>
+              {entry.progress}/{total ?? "?"} {unit}
             </span>
-            {total ? (
-              <span className="text-[10px] text-muted-foreground font-mono">
-                {pct}%
-              </span>
-            ) : null}
+            <span className="tabular-nums font-mono">{pct}%</span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+          <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
             <div
-              className="h-full bg-primary transition-all duration-300 rounded-full"
+              className="h-full rounded-full bg-primary transition-[width] duration-300"
               style={{ width: `${pct}%` }}
             />
           </div>
@@ -282,10 +317,7 @@ function LibraryListRow({
 
 function LibraryPage() {
   const { mode } = useMediaMode();
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  const currentMode = mounted ? mode : "ANIME";
-  const copy = MODE_COPY[currentMode];
+  const copy = MODE_COPY[mode];
   const { library, patch } = useLibrary();
 
   const { data: scanState, refetch: refetchScan } = useQuery({
@@ -299,63 +331,16 @@ function LibraryPage() {
     ScannedAnime | ScannedManga | null
   >(null);
 
-  // Direct player/reader trigger for unlinked items
   const [directPlayAnime, setDirectPlayAnime] = useState<{
     anime: ScannedAnime;
     season: string;
     episodeFile: string;
   } | null>(null);
+
   const [directReadManga, setDirectReadManga] = useState<{
     manga: ScannedManga;
     chapterFile: string;
   } | null>(null);
-
-  // Cache downloaded scan sets for O(1) checks in filtering
-  const scanMediaIds = useMemo(() => {
-    if (!scanState) return new Set<number>();
-    const items = mode === "MANGA" ? scanState.manga : scanState.anime;
-    return new Set(
-      items
-        .map((m) => m.mediaId)
-        .filter((id): id is number => id !== undefined),
-    );
-  }, [scanState, mode]);
-
-  const scanSlugs = useMemo(() => {
-    if (!scanState) return new Set<string>();
-    const items = mode === "MANGA" ? scanState.manga : scanState.anime;
-    return new Set(items.map((m) => m.slug).filter(Boolean));
-  }, [scanState, mode]);
-
-  // Local media check helper
-  const isMediaDownloaded = useCallback(
-    (mediaId: number, title: string) => {
-      if (!scanState) return false;
-      const slug = toSlug(title);
-      return scanMediaIds.has(mediaId) || scanSlugs.has(slug);
-    },
-    [scanState, scanMediaIds, scanSlugs],
-  );
-
-  // Compute unlinked folders on disk
-  const unlinkedFolders = useMemo(() => {
-    if (!scanState) return [];
-    const items = mode === "MANGA" ? scanState.manga : scanState.anime;
-
-    // Create sets for O(1) lookups against library items
-    const libraryIds = new Set(library.map((e) => e.media.id));
-    const librarySlugs = new Set(library.map((e) => toSlug(e.media.title)));
-
-    return items.filter((item) => {
-      if (item.mediaId && libraryIds.has(item.mediaId)) {
-        return false;
-      }
-      if (librarySlugs.has(item.slug)) {
-        return false;
-      }
-      return true;
-    });
-  }, [scanState, mode, library]);
 
   // LocalStorage-persisted filters and view preferences
   const [viewMode, setViewModeState] = useState<ViewMode>(() =>
@@ -369,6 +354,9 @@ function LibraryPage() {
   );
   const [genre, setGenreState] = useState<string>(() =>
     getStoredValue(STORAGE_KEYS.genre, "ALL"),
+  );
+  const [ratingFilter, setRatingFilterState] = useState<string>(() =>
+    getStoredValue(STORAGE_KEYS.rating, "ALL"),
   );
   const [customList, setCustomList] = useState("ALL");
   const [query, setQuery] = useState("");
@@ -392,6 +380,51 @@ function LibraryPage() {
     setGenreState(g);
     setStoredValue(STORAGE_KEYS.genre, g);
   };
+
+  const setRatingFilter = (r: string) => {
+    setRatingFilterState(r);
+    setStoredValue(STORAGE_KEYS.rating, r);
+  };
+
+  const scanMediaIds = useMemo(() => {
+    if (!scanState) return new Set<number>();
+    const items = mode === "MANGA" ? scanState.manga : scanState.anime;
+    return new Set(
+      items.map((m) => m.mediaId).filter(Boolean) as number[],
+    );
+  }, [scanState, mode]);
+
+  const scanSlugs = useMemo(() => {
+    if (!scanState) return new Set<string>();
+    const items = mode === "MANGA" ? scanState.manga : scanState.anime;
+    return new Set(items.map((m) => m.slug).filter(Boolean));
+  }, [scanState, mode]);
+
+  const isMediaDownloaded = useCallback(
+    (mediaId: number, title: string) => {
+      if (!scanState) return false;
+      const slug = toSlug(title);
+      return scanMediaIds.has(mediaId) || scanSlugs.has(slug);
+    },
+    [scanState, scanMediaIds, scanSlugs],
+  );
+
+  const unlinkedFolders = useMemo(() => {
+    if (!scanState) return [];
+    const items = mode === "MANGA" ? scanState.manga : scanState.anime;
+    const libraryIds = new Set(library.map((e) => e.media.id));
+    const librarySlugs = new Set(library.map((e) => toSlug(e.media.title)));
+
+    return items.filter((item) => {
+      if (item.mediaId && libraryIds.has(item.mediaId)) {
+        return false;
+      }
+      if (item.slug && librarySlugs.has(item.slug)) {
+        return false;
+      }
+      return true;
+    });
+  }, [scanState, library, mode]);
 
   const genres = useMemo(() => {
     const set = new Set<string>();
@@ -426,6 +459,16 @@ function LibraryPage() {
       .filter(
         (e) => !downloadedOnly || isMediaDownloaded(e.media.id, e.media.title),
       )
+      .filter((e) => {
+        if (ratingFilter === "ALL") return true;
+        const s =
+          e.score ??
+          (e.media.averageScore ? e.media.averageScore / 10 : null);
+        if (s === null || s === undefined) return false;
+        if (ratingFilter === "10") return s >= 10;
+        const threshold = Number(ratingFilter);
+        return s > threshold;
+      })
       .filter(
         (e) =>
           customList === "ALL" ||
@@ -465,18 +508,44 @@ function LibraryPage() {
         if (sort === "title") return a.media.title.localeCompare(b.media.title);
         if (sort === "score") return (b.score ?? 0) - (a.score ?? 0);
         if (sort === "progress") return b.progress - a.progress;
+        if (sort === "startedAt") {
+          const aTime = a.startedAt
+            ? new Date(a.startedAt).getTime()
+            : Infinity;
+          const bTime = b.startedAt
+            ? new Date(b.startedAt).getTime()
+            : Infinity;
+          return aTime - bTime;
+        }
+        if (sort === "completedAt") {
+          const aTime = a.completedAt ? new Date(a.completedAt).getTime() : 0;
+          const bTime = b.completedAt ? new Date(b.completedAt).getTime() : 0;
+          return bTime - aTime;
+        }
+        if (sort === "releaseDate") {
+          const aTime = a.media.startDate
+            ? new Date(a.media.startDate).getTime()
+            : 0;
+          const bTime = b.media.startDate
+            ? new Date(b.media.startDate).getTime()
+            : 0;
+          return bTime - aTime;
+        }
+        if (sort === "anilistScore") {
+          return (b.media.averageScore ?? 0) - (a.media.averageScore ?? 0);
+        }
         return b.updatedAt - a.updatedAt;
       });
   }, [
     library,
     status,
     genre,
+    ratingFilter,
     customList,
     query,
     sort,
     downloadedOnly,
-    scanState,
-    mode,
+    isMediaDownloaded,
   ]);
 
   const filteredUnlinked = useMemo(() => {
@@ -493,7 +562,11 @@ function LibraryPage() {
     <>
       <PageHeader
         title={mode === "MANGA" ? "Manga library" : "Anime library"}
-        subtitle={`${library.length} titles · ${filtered.length} shown${unlinkedFolders.length > 0 ? ` · ${unlinkedFolders.length} unlinked on disk` : ""}`}
+        subtitle={`${library.length} titles · ${filtered.length} shown${
+          unlinkedFolders.length > 0
+            ? ` · ${unlinkedFolders.length} unlinked on disk`
+            : ""
+        }`}
         action={
           <div className="flex items-center rounded-lg border border-border bg-surface p-0.5">
             <button
@@ -540,7 +613,7 @@ function LibraryPage() {
         </div>
 
         {allTags.length ? (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none no-scrollbar text-xs text-muted-foreground">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs text-muted-foreground">
             <span className="shrink-0 font-medium text-foreground">Tags:</span>
             {allTags.map((t) => (
               <button
@@ -565,7 +638,7 @@ function LibraryPage() {
           </div>
         ) : null}
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none no-scrollbar">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           <button
             type="button"
             onClick={() => setDownloadedOnly((d) => !d)}
@@ -579,7 +652,7 @@ function LibraryPage() {
             <HardDriveDownload className="h-3.5 w-3.5" />
             <span>Downloaded</span>
             {unlinkedFolders.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 bg-background/20 rounded-full text-[10px]">
+              <span className="ml-0.5 px-1.5 py-0.2 bg-background/20 rounded-full text-[10px]">
                 +{unlinkedFolders.length}
               </span>
             )}
@@ -590,7 +663,7 @@ function LibraryPage() {
               key={s}
               onClick={() => setStatus(s)}
               className={cn(
-                "shrink-0 rounded-full border px-3 py-1 text-xs transition-all duration-150 active:scale-95 pill-pressable whitespace-nowrap",
+                "shrink-0 rounded-full border px-3 py-1 text-xs transition-all duration-150 active:scale-95 pill-pressable",
                 status === s
                   ? "border-primary bg-primary text-primary-foreground font-medium"
                   : "border-border text-muted-foreground hover:text-foreground",
@@ -630,6 +703,24 @@ function LibraryPage() {
               </select>
             ) : null}
             <select
+              value={ratingFilter}
+              onChange={(e) => setRatingFilter(e.target.value)}
+              className="rounded-lg border border-border bg-surface px-2.5 py-1.5"
+            >
+              <option value="ALL">All ratings</option>
+              <option value="0">Above &gt; 0</option>
+              <option value="1">Above &gt; 1</option>
+              <option value="2">Above &gt; 2</option>
+              <option value="3">Above &gt; 3</option>
+              <option value="4">Above &gt; 4</option>
+              <option value="5">Above &gt; 5</option>
+              <option value="6">Above &gt; 6</option>
+              <option value="7">Above &gt; 7</option>
+              <option value="8">Above &gt; 8</option>
+              <option value="9">Above &gt; 9</option>
+              <option value="10">10 (Masterpiece)</option>
+            </select>
+            <select
               value={sort}
               onChange={(e) => setSort(e.target.value as SortKey)}
               className="rounded-lg border border-border bg-surface px-2.5 py-1.5"
@@ -638,12 +729,15 @@ function LibraryPage() {
               <option value="title">Title A–Z</option>
               <option value="score">Score</option>
               <option value="progress">Progress</option>
+              <option value="startedAt">Starting date</option>
+              <option value="completedAt">Finished date</option>
+              <option value="releaseDate">Release date</option>
+              <option value="anilistScore">AniList score</option>
             </select>
           </div>
         </div>
       </div>
 
-      {/* Main Grid or List View */}
       {filtered.length || (downloadedOnly && filteredUnlinked.length) ? (
         <div className="space-y-6">
           {filtered.length > 0 &&
@@ -654,7 +748,10 @@ function LibraryPage() {
                     key={e.media.id}
                     media={e.media}
                     entry={e}
-                    hasLocalMedia={isMediaDownloaded(e.media.id, e.media.title)}
+                    hasLocalMedia={isMediaDownloaded(
+                      e.media.id,
+                      e.media.title,
+                    )}
                   />
                 ))}
               </div>
@@ -682,26 +779,22 @@ function LibraryPage() {
             <div className="pt-4 border-t border-border/60">
               <div className="flex items-center gap-2 mb-3">
                 <FolderSync className="h-4 w-4 text-primary" />
-                <h3 className="text-sm font-semibold">
-                  Detected on Disk (Unlinked)
+                <h3 className="text-sm font-semibold text-foreground">
+                  Unlinked Local Media on Streamer ({filteredUnlinked.length})
                 </h3>
-                <span className="text-xs text-muted-foreground">
-                  ({filteredUnlinked.length} folders found)
-                </span>
               </div>
-
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 {filteredUnlinked.map((folder) => {
                   const count =
                     mode === "MANGA"
-                      ? `${(folder as ScannedManga).chapterCount} chapters`
-                      : `${(folder as ScannedAnime).episodeCount} episodes`;
+                      ? `${(folder as ScannedManga).chapterCount || (folder as ScannedManga).chapters.length} chapters`
+                      : `${(folder as ScannedAnime).episodeCount || 0} episodes`;
 
                   return (
                     <div
                       key={folder.slug}
                       onClick={() => setSelectedUnlinkedFolder(folder)}
-                      className="group cursor-pointer rounded-xl border border-dashed border-border bg-card p-2.5 transition-all duration-200 hover:border-primary hover:shadow-md flex flex-col justify-between"
+                      className="group cursor-pointer rounded-xl border border-border bg-card p-2.5 transition-all duration-200 hover:border-primary hover:shadow-md flex flex-col justify-between"
                     >
                       <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-secondary/50 flex items-center justify-center mb-2">
                         <HardDriveDownload className="h-8 w-8 text-muted-foreground group-hover:text-primary transition-colors" />

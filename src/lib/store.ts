@@ -7,19 +7,27 @@ import {
   type MediaType,
   type Note,
   type Settings,
+  type UserProfile,
   type WatchStatus,
 } from "./types";
 import { loadFontAssets } from "./fonts";
+import { applyThemeColor } from "./themes";
+import { applyActiveCustomTheme } from "./custom-theme";
+import { applyFontForce } from "./theme-prefs";
 import {
   getBootstrap,
   logImport as logImportFn,
+  removeCommunity as removeCommunityFn,
   removeEntry,
+  removeEntries,
   removeNote,
   replaceLibrary as replaceLibraryFn,
   replaceNotes as replaceNotesFn,
+  saveCommunities as saveCommunitiesFn,
   saveEntries,
   saveNotes as saveNotesFn,
   saveSettings as saveSettingsFn,
+  saveUserProfileFn,
 } from "./data.functions";
 
 /* ------------------------------------------------------------------ *
@@ -38,6 +46,7 @@ type State = {
   mode: MediaType;
   library: LibraryEntry[];
   notes: Note[];
+  userProfile: UserProfile | null;
 };
 
 const CACHE_KEY = "koka:cache";
@@ -52,6 +61,7 @@ let state: State = {
   mode: "ANIME",
   library: EMPTY_LIBRARY,
   notes: EMPTY_NOTES,
+  userProfile: null,
 };
 
 const listeners = new Set<() => void>();
@@ -72,6 +82,7 @@ function writeCache() {
         mode: state.mode,
         library: state.library,
         notes: state.notes,
+        userProfile: state.userProfile,
       }),
     );
   } catch {
@@ -104,22 +115,30 @@ export function applyThemeFromSettings(settingsOverride?: Settings) {
       typeof window !== "undefined"
         ? (window.localStorage.getItem("koka:font") as FontOption | null)
         : null;
-    const font = settingsOverride?.font ?? settings.font ?? rawFont ?? "default";
+    const font =
+      settingsOverride?.font ?? settings.font ?? rawFont ?? "default";
     const root = document.documentElement;
     root.classList.toggle("dark", dark);
     root.dataset["theme"] = preset;
+    applyThemeColor(preset, dark);
+    // A custom theme (kept in localStorage only) overrides the preset.
+    applyActiveCustomTheme(dark);
     root.dataset["font"] = font;
-    try {
-      window.localStorage.setItem("koka:theme:mode", settings.theme);
-      window.localStorage.setItem("koka:theme:preset", preset);
+    if (typeof window !== "undefined") {
       window.localStorage.setItem("koka:font", font);
-    } catch {
-      /* ignore */
     }
     loadFontAssets(font);
+    applyFontForce();
   } catch {
     /* ignore */
   }
+}
+
+// Re-apply the built-in preset when a custom theme is switched off or deleted.
+if (typeof window !== "undefined") {
+  window.addEventListener("koka:theme-reapply", () =>
+    applyThemeFromSettings(state.settings),
+  );
 }
 
 let hydratedFromCache = false;
@@ -128,16 +147,13 @@ function hydrateFromCache() {
   hydratedFromCache = true;
   try {
     const raw = window.localStorage.getItem(CACHE_KEY);
-    const rawFont = window.localStorage.getItem("koka:font") as FontOption | null;
-    if (!raw && !rawFont) {
-      state = { ...state, ready: true };
-      applyThemeFromSettings(state.settings);
-      return;
-    }
+    const rawFont = window.localStorage.getItem(
+      "koka:font",
+    ) as FontOption | null;
+    if (!raw && !rawFont) return;
     const parsed = raw ? (JSON.parse(raw) as Partial<State>) : {};
     state = {
       ...state,
-      ready: true,
       user: parsed.user ?? null,
       settings: {
         ...DEFAULT_SETTINGS,
@@ -147,25 +163,16 @@ function hydrateFromCache() {
       mode: parsed.mode === "MANGA" ? "MANGA" : "ANIME",
       library: parsed.library ?? EMPTY_LIBRARY,
       notes: parsed.notes ?? EMPTY_NOTES,
+      userProfile: parsed.userProfile ?? null,
     };
     applyThemeFromSettings(state.settings);
   } catch {
-    state = { ...state, ready: true };
-    applyThemeFromSettings(state.settings);
+    /* corrupt cache — ignore */
   }
-}
-
-if (typeof window !== "undefined") {
-  hydrateFromCache();
 }
 
 export function clearCache() {
-  if (typeof window !== "undefined") {
-    window.localStorage.removeItem(CACHE_KEY);
-    window.localStorage.removeItem("koka:theme:mode");
-    window.localStorage.removeItem("koka:theme:preset");
-    window.localStorage.removeItem("koka:font");
-  }
+  if (typeof window !== "undefined") window.localStorage.removeItem(CACHE_KEY);
   state = {
     ready: true,
     user: null,
@@ -173,6 +180,7 @@ export function clearCache() {
     mode: "ANIME",
     library: EMPTY_LIBRARY,
     notes: EMPTY_NOTES,
+    userProfile: null,
   };
   emit();
 }
@@ -200,7 +208,7 @@ export function boot(force = false): Promise<void> {
       if (typeof window !== "undefined" && currentFont) {
         window.localStorage.setItem("koka:font", currentFont);
       }
-      const resolvedSettings = {
+      const updatedSettings = {
         ...DEFAULT_SETTINGS,
         ...(data.settings ?? {}),
         font: currentFont,
@@ -208,12 +216,26 @@ export function boot(force = false): Promise<void> {
       setState({
         ready: true,
         user: data.user,
-        settings: resolvedSettings,
+        settings: updatedSettings,
         mode: data.mode,
         library: data.library,
         notes: data.notes,
+        userProfile: data.userProfile ?? state.userProfile ?? null,
       });
-      applyThemeFromSettings(resolvedSettings);
+      applyThemeFromSettings(updatedSettings);
+
+      if (data.communities && data.communities.length > 0) {
+        const map = new Map<string, CommunityItem>();
+        for (const c of data.communities) map.set(c.id, c);
+        for (const c of communityState.communities) {
+          if (!map.has(c.id)) map.set(c.id, c);
+        }
+        setCommunityState({ communities: [...map.values()] });
+      } else if (communityState.communities.length > 0 && data.user) {
+        void saveCommunitiesFn({
+          data: { communities: communityState.communities },
+        }).catch(fail);
+      }
     })
     .catch(() => setState({ ready: true }, false));
   return bootPromise;
@@ -384,6 +406,29 @@ export function useLibrary(forceMode?: MediaType) {
     [mode],
   );
 
+  const removeMany = useCallback(
+    (items: { id: number; mediaType?: MediaType }[]) => {
+      if (!items.length) return;
+      const set = new Set(items.map((i) => keyOf(i.mediaType ?? mode, i.id)));
+      setState({
+        library: state.library.filter(
+          (e) => !set.has(keyOf(typeOf(e), e.media.id)),
+        ),
+      });
+      if (signedIn()) {
+        void removeEntries({
+          data: {
+            entries: items.map((i) => ({
+              mediaId: i.id,
+              mediaType: i.mediaType ?? mode,
+            })),
+          },
+        }).catch(fail);
+      }
+    },
+    [mode],
+  );
+
   const mergeMany = useCallback(
     (entries: LibraryEntry[]) => {
       const map = new Map(
@@ -468,6 +513,7 @@ export function useLibrary(forceMode?: MediaType) {
     upsert,
     patch,
     remove,
+    removeMany,
     mergeMany,
     replaceMany,
   };
@@ -563,9 +609,11 @@ export function useNotes(forceMode?: MediaType) {
         const k = keyOf(noteType(note), note.animeId);
         const existing = map.get(k);
         if (existing) {
-          const newTags = [...new Set([...existing.tags, ...note.tags])];
+          const existingTags = existing.tags ?? [];
+          const incomingTags = note.tags ?? [];
+          const newTags = [...new Set([...existingTags, ...incomingTags])];
           const exactBodyMatch = existing.body.trim() === note.body.trim();
-          const tagsIncluded = newTags.length === existing.tags.length;
+          const tagsIncluded = newTags.length === existingTags.length;
           if (exactBodyMatch && tagsIncluded) continue;
 
           const merged: Note = {
@@ -653,6 +701,20 @@ export function statusCounts(library: LibraryEntry[]) {
   return counts as Record<WatchStatus, number>;
 }
 
+export function useUserProfile() {
+  const s = useSnapshot();
+  const profile = s.userProfile;
+
+  const setProfile = useCallback((next: UserProfile | null) => {
+    setState({ userProfile: next });
+    if (signedIn() && next) {
+      void saveUserProfileFn({ data: { profile: next } }).catch(fail);
+    }
+  }, []);
+
+  return { profile, setProfile };
+}
+
 export function exportAll() {
   return {
     kind: "koka-backup",
@@ -661,5 +723,222 @@ export function exportAll() {
     settings: { ...state.settings, geminiKey: "" },
     library: state.library,
     notes: state.notes,
+    userProfile: state.userProfile,
+  };
+}
+
+/* ---------------- communities ---------------- */
+
+import type { CommunityItem } from "./community-utils";
+
+type CommunityState = {
+  communities: CommunityItem[];
+};
+
+let communityState: CommunityState = {
+  communities: [],
+};
+
+const communityListeners = new Set<() => void>();
+const subscribeCommunities = (l: () => void) => {
+  communityListeners.add(l);
+  return () => communityListeners.delete(l);
+};
+const emitCommunities = () => communityListeners.forEach((l) => l());
+
+function setCommunityState(patch: Partial<CommunityState>) {
+  communityState = { ...communityState, ...patch };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        "koka:communities",
+        JSON.stringify(communityState.communities),
+      );
+    } catch {
+      /* quota — ignore */
+    }
+  }
+  emitCommunities();
+}
+
+// Hydrate communities from localStorage
+if (typeof window !== "undefined") {
+  try {
+    const raw = window.localStorage.getItem("koka:communities");
+    if (raw) {
+      communityState.communities = JSON.parse(raw);
+    }
+  } catch {
+    /* corrupt cache — ignore */
+  }
+}
+
+export function useCommunities() {
+  const communities = useSyncExternalStore(
+    subscribeCommunities,
+    () => communityState.communities,
+    () => communityState.communities,
+  );
+
+  const upsertCommunities = useCallback((items: CommunityItem[]) => {
+    const map = new Map(
+      communityState.communities.map((c) => [c.id, c]),
+    );
+    for (const item of items) {
+      map.set(item.id, item);
+    }
+    setCommunityState({ communities: [...map.values()] });
+    if (signedIn()) {
+      void saveCommunitiesFn({ data: { communities: items } }).catch(fail);
+    }
+  }, []);
+
+  const deleteCommunity = useCallback((id: string) => {
+    setCommunityState({
+      communities: communityState.communities.filter((c) => c.id !== id),
+    });
+    if (signedIn()) {
+      void removeCommunityFn({ data: { id } }).catch(fail);
+    }
+  }, []);
+
+  const togglePinCommunity = useCallback((id: string) => {
+    let updated: CommunityItem | undefined;
+    setCommunityState({
+      communities: communityState.communities.map((c) => {
+        if (c.id === id) {
+          updated = { ...c, pinned: !c.pinned };
+          return updated;
+        }
+        return c;
+      }),
+    });
+    if (signedIn() && updated) {
+      void saveCommunitiesFn({ data: { communities: [updated] } }).catch(fail);
+    }
+  }, []);
+
+  const markCommunityOpened = useCallback((id: string) => {
+    let updated: CommunityItem | undefined;
+    setCommunityState({
+      communities: communityState.communities.map((c) => {
+        if (c.id === id) {
+          updated = { ...c, lastOpenedAt: Date.now() };
+          return updated;
+        }
+        return c;
+      }),
+    });
+    if (signedIn() && updated) {
+      void saveCommunitiesFn({ data: { communities: [updated] } }).catch(fail);
+    }
+  }, []);
+
+  return {
+    communities,
+    upsertCommunities,
+    deleteCommunity,
+    togglePinCommunity,
+    markCommunityOpened,
+  };
+}
+
+/* ---------------- community popup ---------------- */
+
+type CommunityPopupState = {
+  open: boolean;
+  view: "opener" | "add-custom" | "add-ai";
+  media: {
+    id?: number | null;
+    title: string;
+    type: MediaType;
+    cover?: string | null;
+  } | null;
+  search: string;
+};
+
+let communityPopupState: CommunityPopupState = {
+  open: false,
+  view: "opener",
+  media: null,
+  search: "",
+};
+
+const communityPopupListeners = new Set<() => void>();
+const subscribeCommunityPopup = (l: () => void) => {
+  communityPopupListeners.add(l);
+  return () => communityPopupListeners.delete(l);
+};
+const emitCommunityPopup = () => communityPopupListeners.forEach((l) => l());
+
+function setCommunityPopupState(patch: Partial<CommunityPopupState>) {
+  communityPopupState = { ...communityPopupState, ...patch };
+  emitCommunityPopup();
+}
+
+export function useCommunityPopup() {
+  const snapshot = useSyncExternalStore(
+    subscribeCommunityPopup,
+    () => communityPopupState,
+    () => communityPopupState,
+  );
+
+  const openPopup = useCallback(
+    (config: {
+      view: "opener" | "add-custom" | "add-ai";
+      media?: {
+        id?: number | null;
+        title: string;
+        type: MediaType;
+        cover?: string | null;
+      } | null;
+      search?: string;
+    }) => {
+      setCommunityPopupState({
+        open: true,
+        view: config.view,
+        media: config.media ?? null,
+        search: config.search ?? "",
+      });
+    },
+    [],
+  );
+
+  const closePopup = useCallback(() => {
+    setCommunityPopupState({
+      open: false,
+      view: "opener",
+      media: null,
+      search: "",
+    });
+  }, []);
+
+  const setPopupView = useCallback(
+    (view: "opener" | "add-custom" | "add-ai") => {
+      setCommunityPopupState({ view });
+    },
+    [],
+  );
+
+  const setPopupMedia = useCallback(
+    (
+      media: {
+        id?: number | null;
+        title: string;
+        type: MediaType;
+        cover?: string | null;
+      } | null,
+    ) => {
+      setCommunityPopupState({ media });
+    },
+    [],
+  );
+
+  return {
+    ...snapshot,
+    openPopup,
+    closePopup,
+    setPopupView,
+    setPopupMedia,
   };
 }
