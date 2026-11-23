@@ -15,6 +15,7 @@ dist-ssr
 .vinxi
 .tanstack/**
 .nitro
+.data
 
 # Environment variables & secrets
 .env

@@ -93,7 +93,7 @@ function Dashboard() {
   const [communitiesExpanded, setCommunitiesExpanded] = useState(false);
 
   // Sync schedules with AniList GraphQL on dashboard load
-  const syncSchedules = useCallback(async () => {
+  const syncSchedules = useCallback(async (force = false) => {
     setRefreshing(true);
     try {
       const animeEntries = library.filter(
@@ -103,7 +103,7 @@ function Dashboard() {
       );
       if (!animeEntries.length) return;
       const ids = animeEntries.map((e) => e.media.id);
-      const map = await fetchNextAiringEpisodes(ids);
+      const map = await fetchNextAiringEpisodes(ids, force);
       map.forEach((nextEp, id) => {
         const existing = library.find((e) => e.media.id === id);
         if (existing) {
@@ -142,16 +142,18 @@ function Dashboard() {
     [library],
   );
 
-  // Show anime entries in library with an upcoming airing episode within 14 days
+  // Show anime entries in library with an upcoming airing episode within 30 days
   const airing = useMemo(() => {
     const nowSec = Math.floor(Date.now() / 1000);
-    const fourteenDaysSec = 14 * 86400;
+    const thirtyDaysSec = 30 * 86400;
 
     return library
       .filter((e) => {
+        if (e.media.type === "MANGA") return false;
         const airingAt = e.media.nextEpisode?.airingAt;
         if (!airingAt) return false;
-        return airingAt - nowSec <= fourteenDaysSec;
+        const diff = airingAt - nowSec;
+        return diff >= -7200 && diff <= thirtyDaysSec;
       })
       .sort(
         (a, b) =>
@@ -263,7 +265,7 @@ function Dashboard() {
                 </h2>
                 <button
                   type="button"
-                  onClick={() => void syncSchedules()}
+                  onClick={() => void syncSchedules(true)}
                   disabled={refreshing}
                   className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-all duration-150 active:scale-95 disabled:opacity-50"
                   title="Refresh schedule from AniList"

@@ -1689,3 +1689,22 @@ button:not(:disabled):active,
   border-color: color-mix(in srgb, var(--warning, #f59e0b) 35%, var(--border)) !important;
 }
 
+/* ── Prevent blinking caret cursor across the UI ── */
+*:not(input):not(textarea):not([contenteditable="true"]):not([contenteditable=""]) {
+  caret-color: transparent;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+[contenteditable=""] {
+  caret-color: auto;
+}
+
+button,
+[role="button"],
+.no-caret {
+  caret-color: transparent !important;
+}
+
+

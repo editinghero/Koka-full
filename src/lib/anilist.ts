@@ -492,36 +492,51 @@ export async function fetchNextAiringEpisodes(
       number,
       { episode: number; airingAt: number } | null
     >();
+    let allCached = true;
     ids.forEach((id) => {
       if (cachedScheduleMap.has(id)) {
         result.set(id, cachedScheduleMap.get(id) ?? null);
+      } else {
+        allCached = false;
       }
     });
-    return result;
+    if (allCached) return result;
   }
 
   try {
-    const data = await anilist<{
-      Page: {
-        media: {
-          id: number;
-          nextAiringEpisode?: { episode: number; airingAt: number } | null;
-        }[];
-      };
-    }>(
-      `query ($ids: [Int]) {
-        Page(page: 1, perPage: 50) {
-          media(id_in: $ids, type: ANIME) {
-            id
-            nextAiringEpisode { episode airingAt }
-          }
-        }
-      }`,
-      { ids: ids.slice(0, 50) },
+    const chunkSize = 50;
+    const chunks: number[][] = [];
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      chunks.push(ids.slice(i, i + chunkSize));
+    }
+
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        const data = await anilist<{
+          Page: {
+            media: {
+              id: number;
+              status?: string | null;
+              nextAiringEpisode?: { episode: number; airingAt: number } | null;
+            }[];
+          };
+        }>(
+          `query ($ids: [Int]) {
+            Page(page: 1, perPage: 50) {
+              media(id_in: $ids, type: ANIME) {
+                id
+                status
+                nextAiringEpisode { episode airingAt }
+              }
+            }
+          }`,
+          { ids: chunk },
+        );
+        data.Page.media.forEach((m) => {
+          cachedScheduleMap.set(m.id, m.nextAiringEpisode ?? null);
+        });
+      }),
     );
-    data.Page.media.forEach((m) => {
-      cachedScheduleMap.set(m.id, m.nextAiringEpisode ?? null);
-    });
     lastScheduleFetchMs = now;
 
     const result = new Map<

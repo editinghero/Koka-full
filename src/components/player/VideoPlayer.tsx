@@ -18,6 +18,7 @@ import {
   X,
   Settings2,
   Check,
+  AlertCircle,
 } from "lucide-react";
 import { saveWatchProgress } from "@/lib/media.functions";
 import { buildStreamUrl } from "@/lib/tunnel-client";
@@ -83,6 +84,7 @@ export function VideoPlayer({
   // Subtitles
   const [activeSubtitle, setActiveSubtitle] = useState<string | null>(null);
   const [subtitleTracks, setSubtitleTracks] = useState<string[]>([]);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   // Mobile gesture indicators
   const [seekFeedback, setSeekFeedback] = useState<{
@@ -97,8 +99,13 @@ export function VideoPlayer({
   const videoSrc = buildStreamUrl("/api/stream/video", {
     slug,
     season,
+    episode: episodeFile,
     file: episodeFile,
   });
+
+  useEffect(() => {
+    setPlaybackError(null);
+  }, [episodeFile, season, slug]);
 
   // Find current episode and its subtitles
   useEffect(() => {
@@ -238,8 +245,10 @@ export function VideoPlayer({
   const togglePlay = () => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
-      videoRef.current.play();
-      setIsPlaying(true);
+      videoRef.current
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => setIsPlaying(false));
     } else {
       videoRef.current.pause();
       setIsPlaying(false);
@@ -250,29 +259,32 @@ export function VideoPlayer({
   // Seek relative
   const seekRelative = (seconds: number) => {
     if (!videoRef.current) return;
-    const target = Math.max(
-      0,
-      Math.min(
-        videoRef.current.duration,
-        videoRef.current.currentTime + seconds,
-      ),
-    );
-    videoRef.current.currentTime = target;
-    setCurrentTime(target);
+    const current = videoRef.current.currentTime;
+    const dur = videoRef.current.duration;
+    if (!Number.isFinite(current)) return;
+    const maxDur = Number.isFinite(dur) && dur > 0 ? dur : Infinity;
+    const target = Math.max(0, Math.min(maxDur, current + seconds));
+    if (Number.isFinite(target)) {
+      videoRef.current.currentTime = target;
+      setCurrentTime(target);
+    }
     pingControls();
   };
 
   // Seekbar click / drag
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!seekBarRef.current || !videoRef.current) return;
+    if (!Number.isFinite(duration) || duration <= 0) return;
     const rect = seekBarRef.current.getBoundingClientRect();
     const ratio = Math.max(
       0,
       Math.min(1, (e.clientX - rect.left) / rect.width),
     );
     const target = ratio * duration;
-    videoRef.current.currentTime = target;
-    setCurrentTime(target);
+    if (Number.isFinite(target)) {
+      videoRef.current.currentTime = target;
+      setCurrentTime(target);
+    }
   };
 
   const lastMousePos = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
@@ -508,6 +520,12 @@ export function VideoPlayer({
             );
           }
         }}
+        onError={() => {
+          setIsPlaying(false);
+          setPlaybackError(
+            "Unable to load video stream. Please verify that your streamer node is online and your tunnel URL and secret in Settings are valid.",
+          );
+        }}
         playsInline
         crossOrigin="anonymous"
       >
@@ -549,6 +567,43 @@ export function VideoPlayer({
             {seekFeedback.side === "right" ? (
               <RotateCw className="w-5 h-5 text-primary" />
             ) : null}
+          </div>
+        </div>
+      )}
+
+      {/* Playback Error Overlay */}
+      {playbackError && (
+        <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/85 text-white p-6 text-center space-y-4">
+          <AlertCircle className="w-12 h-12 text-destructive animate-pulse" />
+          <div className="space-y-1">
+            <h3 className="text-lg font-semibold">Playback Error</h3>
+            <p className="text-sm text-white/70 max-w-md">{playbackError}</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setPlaybackError(null);
+                if (videoRef.current) {
+                  videoRef.current.load();
+                  videoRef.current
+                    .play()
+                    .then(() => setIsPlaying(true))
+                    .catch(() => setIsPlaying(false));
+                }
+              }}
+            >
+              Retry
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-white/20 text-white hover:bg-white/10"
+              onClick={onClose}
+            >
+              Close
+            </Button>
           </div>
         </div>
       )}
