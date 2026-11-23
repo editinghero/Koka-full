@@ -4,7 +4,7 @@
   "sideEffects": false,
   "type": "module",
   "scripts": {
-    "dev": "vite dev --host 0.0.0.0 --port 3399",
+    "dev": "vite dev --host 0.0.0.0 --port 9933",
     "typecheck": "tsc --noEmit",
     "build": "vite build && node scripts/postbuild-pages.js",
     "build:dev": "vite build --mode development",
