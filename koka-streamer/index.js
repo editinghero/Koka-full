@@ -829,6 +829,9 @@ console.log(` Manga Paths : ${initialConfig.MANGA_PATHS.join(", ")}`);
 console.log(` Listening   : http://0.0.0.0:${initialConfig.PORT}`);
 console.log("=========================================");
 
+// Fast in-memory mapping from unique slugs to exact folder paths on disk
+const scannedMangaSlugMap = new Map();
+
 const server = http.createServer((req, res) => {
   const currentConfig = getFreshConfig();
   const { PORT, DEVICE_ID, NODE_NAME, STREAM_SECRET, ANIME_PATHS, MANGA_PATHS, NODE_TYPE } = currentConfig;
@@ -948,6 +951,7 @@ const server = http.createServer((req, res) => {
       }
 
       // 2. Scan all Manga / Comic / Novel directories
+      const usedMangaSlugs = new Map();
       for (const mangaRoot of MANGA_PATHS) {
         if (!fs.existsSync(mangaRoot)) continue;
         const rootEntries = fs.readdirSync(mangaRoot, { withFileTypes: true });
@@ -955,7 +959,7 @@ const server = http.createServer((req, res) => {
 
         for (const dir of mangaDirs) {
           const folderPath = path.join(mangaRoot, dir.name);
-          const slug = dir.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+          const baseSlug = dir.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
           let chapters = [];
 
           function scanMangaSubDir(currentDir, relativeDir = "") {
@@ -1039,9 +1043,41 @@ const server = http.createServer((req, res) => {
             .sort((a, b) => naturalSort(a.name, b.name));
 
           if (chapters.length > 0) {
+            const hasNovelDoc = chapters.some((c) => ["epub", "pdf", "docx", "txt", "doc"].includes(c.format));
+            const isNovelFolder = hasNovelDoc || (currentConfig.NOVEL_PATH && folderPath.startsWith(currentConfig.NOVEL_PATH)) || /novel|ln/i.test(mangaRoot);
+
+            let uniqueSlug = baseSlug;
+            let displayName = dir.name;
+
+            if (usedMangaSlugs.has(baseSlug)) {
+              if (isNovelFolder) {
+                uniqueSlug = `${baseSlug}-novel`;
+                displayName = `${dir.name} [Light Novel]`;
+              } else {
+                const parentName = path.basename(mangaRoot);
+                uniqueSlug = `${baseSlug}-${parentName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+                displayName = `${dir.name} (${parentName})`;
+              }
+              let idx = 2;
+              let candidate = uniqueSlug;
+              while (usedMangaSlugs.has(candidate)) {
+                candidate = `${uniqueSlug}-${idx++}`;
+              }
+              uniqueSlug = candidate;
+            } else if (isNovelFolder) {
+              displayName = `${dir.name} [Light Novel]`;
+            }
+
+            usedMangaSlugs.set(uniqueSlug, true);
+            scannedMangaSlugMap.set(uniqueSlug, folderPath);
+            scannedMangaSlugMap.set(uniqueSlug.toLowerCase(), folderPath);
+            if (!scannedMangaSlugMap.has(baseSlug)) {
+              scannedMangaSlugMap.set(baseSlug, folderPath);
+            }
+
             mangaList.push({
-              slug,
-              folderName: dir.name,
+              slug: uniqueSlug,
+              folderName: displayName,
               folderPath,
               chapters,
               groups,
@@ -1054,16 +1090,42 @@ const server = http.createServer((req, res) => {
         const rootArchives = rootEntries.filter((f) => isFileEntry(f, mangaRoot) && MANGA_FILE_REGEX.test(f.name));
         for (const file of rootArchives) {
           const baseName = file.name.replace(/\.[^/.]+$/, "");
-          const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+          const baseSlug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+          const fmt = getMangaFormat(file.name);
+          const isNovel = ["epub", "pdf", "docx", "txt", "doc"].includes(fmt);
+
+          let uniqueSlug = baseSlug;
+          let displayName = baseName;
+          if (usedMangaSlugs.has(baseSlug)) {
+            uniqueSlug = isNovel
+              ? `${baseSlug}-novel`
+              : `${baseSlug}-${path.basename(mangaRoot).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+            displayName = isNovel
+              ? `${baseName} [Light Novel]`
+              : `${baseName} (${path.basename(mangaRoot)})`;
+            let idx = 2;
+            let candidate = uniqueSlug;
+            while (usedMangaSlugs.has(candidate)) {
+              candidate = `${uniqueSlug}-${idx++}`;
+            }
+            uniqueSlug = candidate;
+          } else if (isNovel) {
+            displayName = `${baseName} [Light Novel]`;
+          }
+
+          usedMangaSlugs.set(uniqueSlug, true);
+          scannedMangaSlugMap.set(uniqueSlug, path.join(mangaRoot, file.name));
+          scannedMangaSlugMap.set(uniqueSlug.toLowerCase(), path.join(mangaRoot, file.name));
+
           mangaList.push({
-            slug,
-            folderName: baseName,
+            slug: uniqueSlug,
+            folderName: displayName,
             folderPath: path.join(mangaRoot, file.name),
             chapters: [{
               file: file.name,
               label: baseName,
               relativePath: file.name,
-              format: getMangaFormat(file.name),
+              format: fmt,
             }],
             chapterCount: 1,
           });
@@ -1246,6 +1308,54 @@ const server = http.createServer((req, res) => {
     const targetSlugNorm = norm(slug);
     const targetChapterNorm = norm(chapter);
     const chapterClean = chapter.replace(/\\/g, "/").trim();
+
+    // Direct lookup from scanner slug cache if available
+    if (scannedMangaSlugMap.has(slug) || scannedMangaSlugMap.has(targetSlugNorm)) {
+      const folder = scannedMangaSlugMap.get(slug) || scannedMangaSlugMap.get(targetSlugNorm);
+      if (folder && fs.existsSync(folder)) {
+        if (!chapter || chapter === "Chapter 1" || chapter === "") {
+          if (isSafeUnderAnyBase(MANGA_PATHS, folder)) return folder;
+        }
+        const direct = path.join(folder, chapterClean);
+        if (fs.existsSync(direct) && isSafeUnderAnyBase(MANGA_PATHS, direct)) return direct;
+
+        function searchCachedDir(currentDir) {
+          try {
+            const items = fs.readdirSync(currentDir, { withFileTypes: true });
+            for (const item of items) {
+              if (item.name.startsWith(".")) continue;
+              const fullItemPath = path.join(currentDir, item.name);
+              const relFromMatched = path.relative(folder, fullItemPath).replace(/\\/g, "/");
+
+              if (isFileEntry(item, currentDir)) {
+                if (
+                  relFromMatched.toLowerCase() === chapterClean.toLowerCase() ||
+                  norm(relFromMatched) === targetChapterNorm ||
+                  item.name.toLowerCase() === chapterClean.toLowerCase() ||
+                  norm(item.name) === targetChapterNorm ||
+                  item.name.toLowerCase().endsWith(chapterClean.toLowerCase())
+                ) {
+                  if (isSafeUnderAnyBase(MANGA_PATHS, fullItemPath)) return fullItemPath;
+                }
+              } else if (isDirEntry(item, currentDir)) {
+                if (
+                  relFromMatched.toLowerCase() === chapterClean.toLowerCase() ||
+                  norm(relFromMatched) === targetChapterNorm
+                ) {
+                  if (isSafeUnderAnyBase(MANGA_PATHS, fullItemPath)) return fullItemPath;
+                }
+                const found = searchCachedDir(fullItemPath);
+                if (found) return found;
+              }
+            }
+          } catch {}
+          return null;
+        }
+
+        const res = searchCachedDir(folder);
+        if (res) return res;
+      }
+    }
 
     for (const mangaRoot of MANGA_PATHS) {
       if (!fs.existsSync(mangaRoot)) continue;

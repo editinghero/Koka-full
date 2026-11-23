@@ -53,7 +53,7 @@ function loadReaderPreferences(): ReaderPreferences {
   if (typeof window === "undefined") {
     return {
       mode: "webtoon",
-      direction: "rtl",
+      direction: "ltr",
       fit: "contain",
       zoom: 100,
       autoScrollSeconds: 15,
@@ -70,7 +70,7 @@ function loadReaderPreferences(): ReaderPreferences {
       const parsed = JSON.parse(raw) as Partial<ReaderPreferences>;
       return {
         mode: parsed.mode ?? "webtoon",
-        direction: parsed.direction ?? "rtl",
+        direction: parsed.direction ?? "ltr",
         fit: parsed.fit ?? "contain",
         zoom: parsed.zoom ?? 100,
         autoScrollSeconds: parsed.autoScrollSeconds ?? 15,
@@ -86,7 +86,7 @@ function loadReaderPreferences(): ReaderPreferences {
   }
   return {
     mode: "webtoon",
-    direction: "rtl",
+    direction: "ltr",
     fit: "contain",
     zoom: 100,
     autoScrollSeconds: 15,
@@ -129,10 +129,19 @@ export function MangaReader({
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
+  // Novel & Document State
+  const isPdf = chapterFile.toLowerCase().endsWith(".pdf");
+  const isNovel =
+    chapterFile.toLowerCase().endsWith(".epub") ||
+    chapterFile.toLowerCase().endsWith(".docx") ||
+    chapterFile.toLowerCase().endsWith(".doc") ||
+    chapterFile.toLowerCase().endsWith(".txt");
+  const isEpub = isNovel;
+
   const initialPrefs = loadReaderPreferences();
   const [mode, setModeState] = useState<ReaderMode>(initialPrefs.mode);
   const [direction, setDirectionState] = useState<ReadingDirection>(
-    initialPrefs.direction,
+    isNovel ? "ltr" : initialPrefs.direction,
   );
   const [fit, setFitState] = useState<ImageFitMode>(initialPrefs.fit);
   const [zoomLevel, setZoomLevelState] = useState<number>(initialPrefs.zoom);
@@ -175,14 +184,6 @@ export function MangaReader({
   // Per-page error retry tracking
   const [pageErrors, setPageErrors] = useState<Record<number, number>>({});
 
-  // Novel & Document State
-  const isPdf = chapterFile.toLowerCase().endsWith(".pdf");
-  const isNovel =
-    chapterFile.toLowerCase().endsWith(".epub") ||
-    chapterFile.toLowerCase().endsWith(".docx") ||
-    chapterFile.toLowerCase().endsWith(".doc") ||
-    chapterFile.toLowerCase().endsWith(".txt");
-  const isEpub = isNovel;
   const [epubContent, setEpubContent] = useState<string>("");
   const [isEpubLoading, setIsEpubLoading] = useState<boolean>(false);
   const [epubError, setEpubError] = useState<string | null>(null);
@@ -850,11 +851,11 @@ export function MangaReader({
       switch (e.key) {
         case "ArrowRight":
         case "l":
-          direction === "rtl" ? prevPage() : nextPage();
+          nextPage();
           break;
         case "ArrowLeft":
         case "h":
-          direction === "rtl" ? nextPage() : prevPage();
+          prevPage();
           break;
         case "ArrowDown":
         case "j":
@@ -1969,14 +1970,14 @@ export function MangaReader({
         ) : (
           // Single / Double Paged View
           <div className="w-full h-full min-h-full flex items-center justify-center relative select-none">
-            {/* Left Zone (30%): Page Turn */}
+            {/* Left Zone (30%): Page Turn (Previous) */}
             <div
               className="absolute left-0 inset-y-0 w-[30%] cursor-pointer z-10 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
               onClick={(e) => {
                 e.stopPropagation();
-                direction === "rtl" ? nextPage() : prevPage();
+                prevPage();
               }}
-              title={direction === "rtl" ? "Next Page" : "Previous Page"}
+              title="Previous Page (Left Arrow)"
             />
 
             {/* Middle Zone (40%): Toggle Controls */}
@@ -1986,14 +1987,14 @@ export function MangaReader({
               title="Toggle Controls"
             />
 
-            {/* Right Zone (30%): Page Turn */}
+            {/* Right Zone (30%): Page Turn (Next) */}
             <div
               className="absolute right-0 inset-y-0 w-[30%] cursor-pointer z-10 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
               onClick={(e) => {
                 e.stopPropagation();
-                direction === "rtl" ? prevPage() : nextPage();
+                nextPage();
               }}
-              title={direction === "rtl" ? "Previous Page" : "Next Page"}
+              title="Next Page (Right Arrow)"
             />
 
             {/* Page Display with 80% baseline comfort scaling, pan/drag offset, and custom filters */}
@@ -2099,9 +2100,9 @@ export function MangaReader({
         onWheel={(e) => {
           e.stopPropagation();
           if (e.deltaY < 0) {
-            direction === "rtl" ? prevPage() : nextPage();
+            prevPage();
           } else if (e.deltaY > 0) {
-            direction === "rtl" ? nextPage() : prevPage();
+            nextPage();
           }
         }}
         className={cn(

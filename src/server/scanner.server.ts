@@ -6,7 +6,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import type { Dirent } from "node:fs";
-import { basename, extname, join, parse, resolve } from "node:path";
+import { basename, dirname, extname, join, parse, resolve } from "node:path";
 import { ensureDbInitialized } from "./db.server";
 import { loadAppConfig } from "./config.server";
 import type { AnimeMedia, MediaType } from "@/lib/types";
@@ -711,6 +711,58 @@ export async function scanLibrary(): Promise<LibraryScanState> {
           mediaId,
         });
       }
+    }
+
+    // Disambiguate duplicate folder names (e.g. Manga and Light Novel with same title)
+    const usedMangaSlugs = new Map<string, number>();
+    for (const m of scannedManga) {
+      const baseSlug = m.slug;
+      if (usedMangaSlugs.has(baseSlug)) {
+        const isNovel =
+          m.chapters.some((c) =>
+            ["epub", "pdf", "docx", "txt", "doc"].includes(c.format),
+          ) || /novel|ln/i.test(m.folderPath);
+        if (isNovel) {
+          m.slug = `${baseSlug}-novel`;
+          m.folderName = `${m.folderName} [Light Novel]`;
+        } else {
+          const parent = basename(dirname(m.folderPath));
+          m.slug = `${baseSlug}-${toSlug(parent)}`;
+          m.folderName = `${m.folderName} (${parent})`;
+        }
+        let idx = 2;
+        let candidate = m.slug;
+        while (usedMangaSlugs.has(candidate)) {
+          candidate = `${m.slug}-${idx++}`;
+        }
+        m.slug = candidate;
+      } else {
+        const isNovel =
+          m.chapters.some((c) =>
+            ["epub", "pdf", "docx", "txt", "doc"].includes(c.format),
+          ) || /novel|ln/i.test(m.folderPath);
+        if (isNovel && (config.novelPath || /novel|ln/i.test(m.folderPath))) {
+          m.folderName = `${m.folderName} [Light Novel]`;
+        }
+      }
+      usedMangaSlugs.set(m.slug, (usedMangaSlugs.get(m.slug) || 0) + 1);
+    }
+
+    const usedAnimeSlugs = new Map<string, number>();
+    for (const a of scannedAnime) {
+      const baseSlug = a.slug;
+      if (usedAnimeSlugs.has(baseSlug)) {
+        const parent = basename(dirname(a.folderPath));
+        a.slug = `${baseSlug}-${toSlug(parent)}`;
+        a.folderName = `${a.folderName} (${parent})`;
+        let idx = 2;
+        let candidate = a.slug;
+        while (usedAnimeSlugs.has(candidate)) {
+          candidate = `${a.slug}-${idx++}`;
+        }
+        a.slug = candidate;
+      }
+      usedAnimeSlugs.set(a.slug, (usedAnimeSlugs.get(a.slug) || 0) + 1);
     }
   } catch (err) {
     console.error("Error scanning media library:", err);
