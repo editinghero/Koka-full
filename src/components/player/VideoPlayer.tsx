@@ -53,6 +53,10 @@ function formatTime(seconds: number): string {
   return `${mStr}:${sStr}`;
 }
 
+// Single tap/click on the video: false = toggles controls from anywhere on the
+// video (as before), true = only a tap in the centre third can hide them.
+const HIDE_ON_CENTER_TAP_ONLY = false;
+
 export function VideoPlayer({
   slug,
   title,
@@ -93,7 +97,7 @@ export function VideoPlayer({
   } | null>(null);
   const seekFeedbackTimer = useRef<NodeJS.Timeout | null>(null);
   const lastTapRef = useRef<{ time: number; x: number }>({ time: 0, x: 0 });
-  const hideControlsTimer = useRef<NodeJS.Timeout | null>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
 
   // Video stream source URL
   const videoSrc = buildStreamUrl("/api/stream/video", {
@@ -163,20 +167,20 @@ export function VideoPlayer({
       .catch(() => setIsPlaying(false));
   };
 
-  // Auto-hide controls
-  const pingControls = useCallback(() => {
-    setControlsVisible(true);
-    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+  // No auto-hide timer. Controls stay until the user hides them
+  // (tap/click on the video, or pressing play).
+  const controlsVisibleRef = useRef(true);
+  useEffect(() => {
+    controlsVisibleRef.current = controlsVisible;
+  }, [controlsVisible]);
 
-    hideControlsTimer.current = setTimeout(() => {
-      if (isPlaying) {
-        setControlsVisible(false);
-        setShowSpeedMenu(false);
-        setShowSubMenu(false);
-        setShowEpisodeMenu(false);
-      }
-    }, 3500);
-  }, [isPlaying]);
+  const showControls = useCallback(() => setControlsVisible(true), []);
+  const hideControls = useCallback(() => {
+    setControlsVisible(false);
+    setShowSpeedMenu(false);
+    setShowSubMenu(false);
+    setShowEpisodeMenu(false);
+  }, []);
 
   // Save progress periodically and on unmount
   const saveCurrentProgress = useCallback(
@@ -241,7 +245,7 @@ export function VideoPlayer({
     };
   }, [isPlaying, saveCurrentProgress]);
 
-  // Play / Pause toggle
+  // Play / Pause toggle (play hides the controls, pause shows them)
   const togglePlay = () => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
@@ -249,11 +253,12 @@ export function VideoPlayer({
         .play()
         .then(() => setIsPlaying(true))
         .catch(() => setIsPlaying(false));
+      hideControls();
     } else {
       videoRef.current.pause();
       setIsPlaying(false);
+      showControls();
     }
-    pingControls();
   };
 
   // Seek relative
@@ -268,7 +273,6 @@ export function VideoPlayer({
       videoRef.current.currentTime = target;
       setCurrentTime(target);
     }
-    pingControls();
   };
 
   // Seekbar click / drag
@@ -290,29 +294,11 @@ export function VideoPlayer({
   const lastMousePos = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
   const singleTapTimer = useRef<NodeJS.Timeout | null>(null);
 
-  // Toggle controls visibility helper
-  const toggleControlsVisibility = useCallback(() => {
-    setControlsVisible((prev) => {
-      const next = !prev;
-      if (next) {
-        setControlsVisible(true);
-        if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-        hideControlsTimer.current = setTimeout(() => {
-          if (videoRef.current && !videoRef.current.paused) {
-            setControlsVisible(false);
-            setShowSpeedMenu(false);
-            setShowSubMenu(false);
-            setShowEpisodeMenu(false);
-          }
-        }, 3500);
-      } else {
-        if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-        setShowSpeedMenu(false);
-        setShowSubMenu(false);
-        setShowEpisodeMenu(false);
-      }
-      return next;
-    });
+  useEffect(() => {
+    return () => {
+      if (singleTapTimer.current) clearTimeout(singleTapTimer.current);
+      if (seekFeedbackTimer.current) clearTimeout(seekFeedbackTimer.current);
+    };
   }, []);
 
   // Fullscreen toggle
@@ -333,63 +319,83 @@ export function VideoPlayer({
     }
   };
 
-  // Mouse move handler with distance threshold to ignore jitter
-  const handleMouseMove = (e: React.MouseEvent) => {
+  // Desktop only: moving a real mouse acts like a hover and shows the controls.
+  // pointerType filters out the fake mouse-move browsers fire after a touch tap,
+  // which is what used to make the controls flash open and instantly close.
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType !== "mouse") return;
     const dx = Math.abs(e.clientX - lastMousePos.current.x);
     const dy = Math.abs(e.clientY - lastMousePos.current.y);
     if (dx > 6 || dy > 6) {
       lastMousePos.current = { x: e.clientX, y: e.clientY };
-      pingControls();
+      showControls();
     }
   };
 
-  // Desktop click handler (with touch suppression to avoid double toggles)
-  const handleScreenClick = (e: React.MouseEvent) => {
-    if (Date.now() - lastTapRef.current.time < 500) return;
-    toggleControlsVisibility();
+  // Pressing any button/menu (anything that isn't the video surface) cancels a
+  // pending single tap and resets double-tap tracking, so it never counts as
+  // a tap on the video.
+  const handlePointerDownCapture = (e: React.PointerEvent) => {
+    if (e.target === surfaceRef.current) return;
+    if (singleTapTimer.current) {
+      clearTimeout(singleTapTimer.current);
+      singleTapTimer.current = null;
+    }
+    lastTapRef.current = { time: 0, x: 0 };
   };
 
-  // Mobile touch gesture handler (single tap = toggle controls, double tap = seek/fullscreen)
-  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    const now = Date.now();
-    const touch = e.changedTouches[0];
-    if (!touch || !containerRef.current) return;
-
+  // One handler for touch and mouse, on the video surface only.
+  //   double tap left 35%   -> -10s
+  //   double tap right 35%  -> +10s
+  //   double tap centre     -> enter / exit fullscreen
+  //   single tap            -> show / hide controls
+  const handleSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
-    const touchX = touch.clientX - rect.left;
-    const timeDelta = now - lastTapRef.current.time;
-    const distDelta = Math.abs(touchX - lastTapRef.current.x);
+    const x = e.clientX - rect.left;
+    const zone: "left" | "right" | "center" =
+      x < rect.width * 0.35
+        ? "left"
+        : x > rect.width * 0.65
+          ? "right"
+          : "center";
 
-    if (timeDelta < 300 && distDelta < 60) {
-      // DOUBLE TAP
-      if (singleTapTimer.current) {
-        clearTimeout(singleTapTimer.current);
-        singleTapTimer.current = null;
-      }
+    const now = Date.now();
+    const isDouble =
+      now - lastTapRef.current.time < 300 &&
+      Math.abs(x - lastTapRef.current.x) < 60;
+
+    if (singleTapTimer.current) {
+      clearTimeout(singleTapTimer.current);
+      singleTapTimer.current = null;
+    }
+
+    if (isDouble) {
       lastTapRef.current = { time: 0, x: 0 };
-
-      const width = rect.width;
-      if (touchX < width * 0.35) {
+      if (zone === "left") {
         seekRelative(-10);
         setSeekFeedback({ side: "left", amount: 10 });
-      } else if (touchX > width * 0.65) {
+      } else if (zone === "right") {
         seekRelative(10);
         setSeekFeedback({ side: "right", amount: 10 });
       } else {
         toggleFullscreen();
       }
-
       if (seekFeedbackTimer.current) clearTimeout(seekFeedbackTimer.current);
       seekFeedbackTimer.current = setTimeout(() => setSeekFeedback(null), 800);
-    } else {
-      // SINGLE TAP (debounced to avoid triggering on first tap of a double tap)
-      lastTapRef.current = { time: now, x: touchX };
-      if (singleTapTimer.current) clearTimeout(singleTapTimer.current);
-      singleTapTimer.current = setTimeout(() => {
-        toggleControlsVisibility();
-        singleTapTimer.current = null;
-      }, 260);
+      return;
     }
+
+    // Single tap: wait briefly so a second tap can turn it into a double tap
+    lastTapRef.current = { time: now, x };
+    singleTapTimer.current = setTimeout(() => {
+      singleTapTimer.current = null;
+      if (!controlsVisibleRef.current) {
+        showControls();
+      } else if (!HIDE_ON_CENTER_TAP_ONLY || zone === "center") {
+        hideControls();
+      }
+    }, 260);
   };
 
   // Keyboard shortcuts
@@ -498,7 +504,8 @@ export function VideoPlayer({
   return (
     <div
       ref={containerRef}
-      onMouseMove={handleMouseMove}
+      onPointerMove={handlePointerMove}
+      onPointerDownCapture={handlePointerDownCapture}
       className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black select-none overflow-hidden"
     >
       {/* Video Element */}
@@ -544,9 +551,10 @@ export function VideoPlayer({
 
       {/* Full-screen Interaction Surface (handles single click/tap to toggle controls and double tap to seek) */}
       <div
+        ref={surfaceRef}
         className="absolute inset-0 z-10 cursor-pointer"
-        onClick={handleScreenClick}
-        onTouchEnd={handleTouchEnd}
+        style={{ touchAction: "manipulation" }}
+        onClick={handleSurfaceClick}
       />
 
       {/* Double Tap Seek Feedback Ripple */}
